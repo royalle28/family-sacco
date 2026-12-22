@@ -61,3 +61,24 @@ th, td { text-align: left; padding: .5rem .25rem; border-bottom: 1px solid var(-
 
 .comments { white-space: pre-line; }
 .comments:empty { display: none; }
+
+fieldset { border: 0; padding: 0; margin: 0 0 .75rem; }
+.pill { display: inline-block; margin: 0 .25rem .25rem 0; }
+.pill input { position: absolute; opacity: 0; width: 1px; }
+.pill span { display: inline-block; padding: .6rem 1rem; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
+.pill input:checked + span { background: var(--cover); color: var(--on-cover); }
+.pill input:focus-visible + span { outline: 3px solid var(--mark); }
+.check input { width: auto; min-height: 0; margin-right: .5rem; }
+output { display: block; margin-bottom: .75rem; font-weight: 600; }
+.chip { min-height: 44px; border-radius: 99px; }
+.receipt { border-left: 6px solid var(--mark); }
+.busy::after { content: ""; display: inline-block; width: 1em; height: 1em; margin-left: .5rem; vertical-align: -.15em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+#skeleton { max-width: 46rem; margin: 0 auto; padding: 1rem; }
+#skeleton div { height: 6rem; margin-bottom: .75rem; border-radius: 8px; background: var(--line); animation: pulse 1.2s ease-in-out infinite alternate; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse { to { opacity: .4; } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+button { transition: transform .1s, opacity .2s; }
+button:active:not(:disabled) { transform: scale(.97); }
+.view, .receipt, .toast { animation: rise .25s ease-out; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

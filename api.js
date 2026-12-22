@@ -1,6 +1,6 @@
 "use strict";
 const Api = (() => {
-  const { API_URL, KEYS } = window.APP_CONFIG;
+  const { API_URL, KEYS, ACTIONS } = window.APP_CONFIG;
   let mock;
 
   async function request(url, options) {
@@ -37,6 +37,8 @@ const Api = (() => {
       const item = t.Forum_Events.find((f) => f.Item_ID === d.Item_ID);
       const author = t.Members.find((m) => m.Email.toLowerCase() === email.toLowerCase()).Alias;
       item.Comments_Summary = [item.Comments_Summary, `${author}: ${d.Comment}`].filter(Boolean).join("\n");
+    } else if (action === ACTIONS.createPost) {
+      t.Forum_Events.push({ ...d, Item_ID: id });
     } else if (action === "updateConfig") for (const [name, key] of Object.entries(KEYS))
       t.Config.push({ Setting_Key: key, Setting_Value: d[name], Effective_Date: d.Effective_Date });
   }

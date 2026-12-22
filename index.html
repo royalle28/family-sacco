@@ -20,6 +20,7 @@
     <p id="demo-hint" hidden>Demo mode: member@example.com or treasurer@example.com, token 0000.</p>
   </main>
 
+  <div id="skeleton" hidden aria-label="Loading"><div></div><div></div><div></div></div>
   <div id="app" hidden>
     <header>
       <div class="bar">
@@ -71,6 +72,13 @@
 
       <section id="forum" class="view">
 <h2>Forum and events</h2>
+<form id="composer" class="card" data-action="postForumItem">
+<fieldset><legend>New</legend><label class="pill"><input type="radio" name="Type" value="Discussion" checked><span>Post</span></label><label class="pill"><input type="radio" name="Type" value="Recommendation"><span>Recommendation</span></label><label class="pill"><input type="radio" name="Type" value="Event"><span>Event</span></label></fieldset>
+<label>Title<input name="Title" maxlength="100" required></label>
+<label>Message<textarea name="Message_or_Details" maxlength="1000" required></textarea></label>
+<label id="event-date" hidden>Event date<input name="Event_Date" type="date"></label>
+<button>Publish</button>
+</form>
 <div id="posts"></div>
 </section>
 
