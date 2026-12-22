@@ -2,7 +2,7 @@
  "tabs": {
   "Config": [
    {
-    "Setting_Key": "MONTHLY_CONTRIBUTION",
+    "Setting_Key": "Contribution_Rate_Current",
     "Setting_Value": 300,
     "Effective_Date": "2026-02-01"
    },
@@ -15,6 +15,16 @@
     "Setting_Key": "POLL_DAYS",
     "Setting_Value": 7,
     "Effective_Date": "2026-02-01"
+   },
+   {
+    "Setting_Key": "Contribution_Rate_Initial",
+    "Setting_Value": 200,
+    "Effective_Date": "2021-07-01"
+   },
+   {
+    "Setting_Key": "Loan_Term_Days",
+    "Setting_Value": 90,
+    "Effective_Date": "2021-07-01"
    }
   ],
   "Members": [
@@ -25,7 +35,9 @@
     "Role": "Treasurer",
     "Status": "Active",
     "Arrears_Balance": 0,
-    "Loan_Eligible": "YES"
+    "Loan_Eligible": "YES",
+    "Full_Name": "Treasurer Demo",
+    "Join_Date": "2026-11-01"
    },
    {
     "Member_ID": "M02",
@@ -34,7 +46,9 @@
     "Role": "Member",
     "Status": "Active",
     "Arrears_Balance": 200,
-    "Loan_Eligible": "NO"
+    "Loan_Eligible": "NO",
+    "Full_Name": "Amani Demo",
+    "Join_Date": "2026-11-01"
    },
    {
     "Member_ID": "M03",
@@ -43,7 +57,9 @@
     "Role": "Member",
     "Status": "Active",
     "Arrears_Balance": 0,
-    "Loan_Eligible": "NO"
+    "Loan_Eligible": "NO",
+    "Full_Name": "Baraka Demo",
+    "Join_Date": "2026-11-01"
    },
    {
     "Member_ID": "M04",
@@ -52,7 +68,9 @@
     "Role": "Member",
     "Status": "Active",
     "Arrears_Balance": 0,
-    "Loan_Eligible": "NO"
+    "Loan_Eligible": "NO",
+    "Full_Name": "Neema Demo",
+    "Join_Date": "2026-11-01"
    }
   ],
   "Contributions": [

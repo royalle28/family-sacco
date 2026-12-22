@@ -82,3 +82,29 @@ button { transition: transform .1s, opacity .2s; }
 button:active:not(:disabled) { transform: scale(.97); }
 .view, .receipt, .toast { animation: rise .25s ease-out; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Phone-first */
+body { overflow-wrap: anywhere; }
+nav { flex-wrap: wrap; overflow: visible; }
+nav a { flex: 1 1 auto; min-height: 44px; }
+.bar { flex-wrap: wrap; }
+#who { min-width: 0; }
+input, select, textarea, fieldset { min-width: 0; max-width: 100%; }
+.check { display: flex; align-items: center; min-height: 44px; }
+.check input { width: 1.5rem; height: 1.5rem; }
+.pill span { min-height: 44px; }
+.item + .item { border-top: 1px solid var(--line); padding-top: .75rem; }
+.badge.Active { background: #1d5a99; }
+.badge.DueSoon { background: #8a5a00; }
+.badge.Overdue { background: #a32626; }
+.badge.Cleared { background: #1b6b3a; }
+dialog { max-height: 90dvh; overflow-y: auto; }
+dialog button { width: 100%; margin-bottom: .5rem; }
+@media (max-width: 600px) {
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table, tbody, tr, td { display: block; }
+  tr { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  td { display: flex; justify-content: space-between; gap: 1rem; border: 0; }
+  td::before { content: attr(data-label); font-weight: 600; }
+  form > button:not(.chip) { width: 100%; margin-bottom: .5rem; }
+}

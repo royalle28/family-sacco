@@ -39,7 +39,7 @@ const Api = (() => {
       item.Comments_Summary = [item.Comments_Summary, `${author}: ${d.Comment}`].filter(Boolean).join("\n");
     } else if (action === ACTIONS.createPost) {
       t.Forum_Events.push({ ...d, Item_ID: id });
-    } else if (action === "updateConfig") for (const [name, key] of Object.entries(KEYS))
+    } else if (action === "updateConfig") for (const [name, key] of Object.entries(KEYS)) if (d[name] !== undefined)
       t.Config.push({ Setting_Key: key, Setting_Value: d[name], Effective_Date: d.Effective_Date });
   }
 
