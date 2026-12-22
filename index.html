@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Family SACCO</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <h1>Family SACCO</h1>
+    <p>Enter your email and Member Secret Token.</p>
+    <form id="login-form">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email" required>
+      <label for="token">Member Secret Token</label>
+      <input id="token" name="token" type="password" autocomplete="off" required>
+      <button type="submit">Sign in</button>
+    </form>
+    <p id="demo-hint" hidden>Demo mode: member@example.com or treasurer@example.com, token 0000.</p>
+  </main>
+
+  <div id="app" hidden>
+    <header>
+      <div class="bar">
+        <strong>Family SACCO</strong>
+        <span id="who"></span>
+        <button id="switch" type="button">Sign out</button>
+      </div>
+      <nav aria-label="Sections">
+        <a href="#dashboard">Dashboard</a>
+        <a href="#contributions">Contributions</a>
+        <a href="#loans">Loans</a>
+        <a href="#polls">Polls</a>
+        <a href="#forum">Forum</a>
+      </nav>
+    </header>
+
+    <main>
+      <section id="dashboard" class="view">
+        <h2>Dashboard</h2>
+        <dl class="passbook">
+          <div class="lead"><dt>My paid</dt><dd data-kpi="myPaid">—</dd></div>
+          <div><dt>Arrears</dt><dd data-kpi="arrears">—</dd></div>
+          <div><dt>Group pool</dt><dd data-kpi="groupPool">—</dd></div>
+          <div><dt>Last confirmed bank balance</dt><dd data-kpi="bankBalance">—</dd></div>
+          <div><dt>Active loans</dt><dd data-kpi="activeLoans">—</dd></div>
+        </dl>
+        <article class="card">
+          <h3>Announcements</h3>
+          <ul id="announcements"><li>No announcements yet.</li></ul>
+        </article>
+      </section>
+
+      <section id="contributions" class="view">
+<h2>Contributions</h2>
+<div class="card scroll"><table><thead><tr><th>Month</th><th>Paid</th><th>Status</th></tr></thead><tbody id="history"></tbody></table></div>
+</section>
+
+      <section id="loans" class="view">
+<h2>Loans</h2>
+<article class="card"><h3>My loans</h3><div id="my-loans"></div></article>
+<button id="ask-loan" type="button">Request a loan</button>
+<p id="loan-why"></p>
+</section>
+
+      <section id="polls" class="view">
+<h2>Polls</h2>
+<div id="poll-list"></div>
+</section>
+
+      <section id="forum" class="view">
+<h2>Forum and events</h2>
+<div id="posts"></div>
+</section>
+
+      <aside id="treasurer" hidden></aside>
+    </main>
+  </div>
+
+  <dialog id="loan-dialog">
+<form data-action="requestLoan">
+<h3>Request a loan</h3>
+<label>Reason<textarea name="Reason" required></textarea></label>
+<label>Amount (KES)<input name="Requested_Amount" type="number" min="1" required></label>
+<label>Repayment plan<select name="Payment_Plan"><option>Monthly</option><option>Weekly</option></select></label>
+<p id="rate-note"></p>
+<button>Send request</button> <button id="close-loan" type="button">Cancel</button>
+</form>
+</dialog>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <script src="config.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,166 @@
+{
+ "tabs": {
+  "Config": [
+   {
+    "Setting_Key": "MONTHLY_CONTRIBUTION",
+    "Setting_Value": 300,
+    "Effective_Date": "2026-02-01"
+   },
+   {
+    "Setting_Key": "INTEREST_RATE_PCT",
+    "Setting_Value": 10,
+    "Effective_Date": "2026-02-01"
+   },
+   {
+    "Setting_Key": "POLL_DAYS",
+    "Setting_Value": 7,
+    "Effective_Date": "2026-02-01"
+   }
+  ],
+  "Members": [
+   {
+    "Member_ID": "M01",
+    "Alias": "Treasurer",
+    "Email": "treasurer@example.com",
+    "Role": "Treasurer",
+    "Status": "Active",
+    "Arrears_Balance": 0,
+    "Loan_Eligible": "YES"
+   },
+   {
+    "Member_ID": "M02",
+    "Alias": "Amani",
+    "Email": "member@example.com",
+    "Role": "Member",
+    "Status": "Active",
+    "Arrears_Balance": 200,
+    "Loan_Eligible": "NO"
+   },
+   {
+    "Member_ID": "M03",
+    "Alias": "Baraka",
+    "Email": "baraka@example.com",
+    "Role": "Member",
+    "Status": "Active",
+    "Arrears_Balance": 0,
+    "Loan_Eligible": "NO"
+   },
+   {
+    "Member_ID": "M04",
+    "Alias": "Neema",
+    "Email": "neema@example.com",
+    "Role": "Member",
+    "Status": "Active",
+    "Arrears_Balance": 0,
+    "Loan_Eligible": "NO"
+   }
+  ],
+  "Contributions": [
+   {
+    "Member_ID": "M01",
+    "Period": "2026-12",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-12-03",
+    "Status": "Paid"
+   },
+   {
+    "Member_ID": "M01",
+    "Period": "2027-01",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-12-03",
+    "Status": "Advance"
+   },
+   {
+    "Member_ID": "M02",
+    "Period": "2026-11",
+    "Expected_Amount": 300,
+    "Amount_Paid": 100,
+    "Payment_Date": "2026-11-08",
+    "Status": "Partial"
+   },
+   {
+    "Member_ID": "M02",
+    "Period": "2026-12",
+    "Expected_Amount": 300,
+    "Amount_Paid": 0,
+    "Payment_Date": "",
+    "Status": "Missed"
+   }
+  ],
+  "Loans": [
+   {
+    "Loan_ID": "L1",
+    "Member_ID": "M03",
+    "Reason": "School fees",
+    "Requested_Amount": 2000,
+    "Total_Repayable": 2200,
+    "Payment_Plan": "Monthly",
+    "Status": "Polling"
+   },
+   {
+    "Loan_ID": "L2",
+    "Member_ID": "M04",
+    "Reason": "Medical bill",
+    "Requested_Amount": 1000,
+    "Total_Repayable": 1100,
+    "Payment_Plan": "Weekly",
+    "Status": "Polling"
+   }
+  ],
+  "Loan_Payments": [],
+  "Polls_Votes": [
+   {
+    "Poll_ID": "P1",
+    "Type": "Loan",
+    "Related_Loan_ID": "L1",
+    "Title_or_Question": "Loan for school fees",
+    "Deadline": "2026-12-28",
+    "Votes_Yes": 1,
+    "Votes_No": 0,
+    "Status": "Open"
+   },
+   {
+    "Poll_ID": "P2",
+    "Type": "Loan",
+    "Related_Loan_ID": "L2",
+    "Title_or_Question": "Loan for medical bill",
+    "Deadline": "2026-12-20",
+    "Votes_Yes": 2,
+    "Votes_No": 1,
+    "Status": "Open"
+   }
+  ],
+  "Bank_Log": [
+   {
+    "Date": "2026-12-05",
+    "Expected_Balance": 700,
+    "Actual_Bank_Balance": 700
+   }
+  ],
+  "Forum_Events": [
+   {
+    "Type": "Announcement",
+    "Title": "Year-end meeting",
+    "Event_Date": "2026-12-30",
+    "Message_or_Details": "Bring your questions.",
+    "Item_ID": "F1"
+   },
+   {
+    "Item_ID": "F2",
+    "Type": "Event",
+    "Title": "Family get-together",
+    "Event_Date": "2027-01-09",
+    "Message_or_Details": "Venue to be agreed."
+   },
+   {
+    "Item_ID": "F3",
+    "Type": "Discussion",
+    "Title": "Savings goals for 2027",
+    "Message_or_Details": "Share your ideas."
+   }
+  ]
+ },
+ "demo_token": "0000"
+}
