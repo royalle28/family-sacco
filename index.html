@@ -20,7 +20,6 @@
     <p id="demo-hint" hidden>Demo mode: member@example.com or treasurer@example.com, token 0000.</p>
   </main>
 
-  <div id="skeleton" hidden aria-label="Loading"><div></div><div></div><div></div></div>
   <div id="app" hidden>
     <header>
       <div class="bar">
@@ -40,6 +39,7 @@
     <main>
       <section id="dashboard" class="view">
         <h2>Dashboard</h2>
+        <div class="credit" data-credit hidden></div>
         <dl class="passbook">
           <div class="lead"><dt>My paid</dt><dd data-kpi="myPaid">—</dd></div>
           <div><dt>Arrears</dt><dd data-kpi="arrears">—</dd></div>
@@ -55,6 +55,7 @@
 
       <section id="contributions" class="view">
 <h2>Contributions</h2>
+<div class="credit" data-credit hidden></div>
 <div class="card scroll"><table><thead><tr><th>Month</th><th>Paid</th><th>Status</th></tr></thead><tbody id="history"></tbody></table></div>
 </section>
 
@@ -72,13 +73,6 @@
 
       <section id="forum" class="view">
 <h2>Forum and events</h2>
-<form id="composer" class="card" data-action="postForumComment">
-<fieldset><legend>New</legend><label class="pill"><input type="radio" name="Type" value="Post" checked><span>Post</span></label><label class="pill"><input type="radio" name="Type" value="Recommendation"><span>Recommendation</span></label><label class="pill"><input type="radio" name="Type" value="Event"><span>Event</span></label></fieldset>
-<label>Title<input name="Title" maxlength="100" required></label>
-<label>Message<textarea name="Message_or_Details" maxlength="1000" required></textarea></label>
-<label id="event-date" hidden>Event date<input name="Event_Date" type="date"></label>
-<button>Publish</button>
-</form>
 <div id="posts"></div>
 </section>
 
@@ -87,12 +81,11 @@
   </div>
 
   <dialog id="loan-dialog">
-<form data-action="requestLoan" novalidate>
+<form data-action="requestLoan">
 <h3>Request a loan</h3>
-<label>Reason<textarea name="reason" maxlength="500" required></textarea></label>
-<label>Amount (KES)<input name="amount" inputmode="decimal" autocomplete="off" required></label>
-<label>Repayment plan<select name="paymentPlan"><option>Monthly</option><option>Weekly</option></select></label>
-<p id="loan-error" role="alert"></p>
+<label>Reason<textarea name="Reason" required></textarea></label>
+<label>Amount (KES)<input name="Requested_Amount" type="number" min="1" required></label>
+<label>Repayment plan<select name="Payment_Plan"><option>Monthly</option><option>Weekly</option></select></label>
 <p id="rate-note"></p>
 <button>Send request</button> <button id="close-loan" type="button">Cancel</button>
 </form>
@@ -101,5 +94,132 @@
   <script src="config.js"></script>
   <script src="api.js"></script>
   <script src="app.js"></script>
+  <script>
+  // UI helpers layered on app.js (uses its db, me, KEYS, num, day, money, today, member).
+  (() => {
+    let draft; // amount still to record after using one split line
+    const el = (tag, text = "", cls = "") => Object.assign(document.createElement(tag), { textContent: text, className: cls });
+    const next = (p) => { const [y, m] = p.split("-").map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`; };
+    const label = (p) => new Date(`${p}-01T12:00`).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+    const now = () => today().slice(0, 7);
+    const rows = (id, p) => db.Contributions.filter((c) => c.Member_ID === id && (!p || String(c.Period).slice(0, 7) === p));
+    const paid = (id, p) => rows(id, p).reduce((t, c) => t + num(c.Amount_Paid), 0);
+    function due(id, p) {
+      const keys = [KEYS.rate, "Contribution_Rate_Initial", "Contribution_Rate_Current"];
+      const rate = db.Config.filter((c) => keys.includes(c.Setting_Key) && day(c.Effective_Date).slice(0, 7) <= p)
+        .sort((a, b) => day(a.Effective_Date).localeCompare(day(b.Effective_Date))).at(-1);
+      return num(rate?.Setting_Value) || num(rows(id, p)[0]?.Expected_Amount);
+    }
+    const start = (id) => day(member(id).Join_Date).slice(0, 7) || rows(id).map((c) => String(c.Period).slice(0, 7)).sort()[0] || now();
+
+    // Oldest unpaid month first, then future months
+    function allocate(id, amount) {
+      const lines = [];
+      for (let p = start(id), i = 0; amount > 0 && i < 600; p = next(p), i++) {
+        const gap = due(id, p) - paid(id, p);
+        if (gap <= 0) continue;
+        const part = Math.min(gap, amount);
+        lines.push({ p, part, full: part === gap });
+        amount -= part;
+      }
+      return lines;
+    }
+
+    function creditText(id) {
+      let net = paid(id);
+      for (let p = start(id); p <= now(); p = next(p)) net -= due(id, p);
+      if (net <= 0) return "";
+      let left = net, p = next(now());
+      const covered = [];
+      while (due(id, p) > 0 && left >= due(id, p) && covered.length < 120) { left -= due(id, p); covered.push(p); p = next(p); }
+      const parts = [];
+      if (covered.length) parts.push(`covers ${label(covered[0])}${covered.length > 1 ? ` to ${label(covered.at(-1))}` : ""}`);
+      if (left) parts.push(`${money(left)} carried toward ${label(p)}`);
+      return `${money(net)} paid ahead: ${parts.join(", plus ")}.`;
+    }
+
+    function showCredit() {
+      const ids = isTreasurer() ? db.Members.filter((m) => m.Status === "Active").map((m) => m.Member_ID) : [me.Member_ID];
+      document.querySelectorAll("[data-credit]").forEach((box) => {
+        const lines = ids.map((id) => [id, creditText(id)]).filter(([, t]) => t).map(([id, t]) => {
+          const sheet = member(id).Arrears_Balance;
+          const check = sheet !== "" && sheet != null && num(sheet) > 0 ? " Check: the Members tab still shows arrears." : "";
+          return el("p", `${id === me.Member_ID ? "You" : member(id).Alias}: ${t}${check}`);
+        });
+        box.replaceChildren(el("h3", isTreasurer() ? "Member credit" : "Your credit"), ...lines);
+        box.hidden = !lines.length;
+      });
+    }
+
+    function enhanceForm() {
+      const f = document.querySelector('form[data-action="recordContribution"]');
+      if (!f || f.dataset.enhanced) return;
+      f.dataset.enhanced = "1";
+      const who = f.elements.Member_ID, amount = f.elements.Amount_Paid, month = el("select");
+      // type="month" falls back to free text on desktop Firefox and Safari
+      Object.assign(month, { name: "Period", required: true });
+      f.elements.Period.closest("label").replaceChildren("Month (YYYY-MM)", month);
+      Object.assign(amount, { step: "1", inputMode: "numeric" });
+      const badges = el("div", "", "badges"), preview = el("div", "", "preview");
+      preview.setAttribute("aria-live", "polite");
+      who.closest("label").after(badges);
+      amount.closest("label").after(preview);
+
+      function fillMonths() {
+        const id = who.value;
+        month.replaceChildren(new Option(id ? "Choose" : "Choose a member first", ""));
+        badges.replaceChildren();
+        if (!id) return;
+        const open = allocate(id, 1)[0]?.p;
+        let end = now();
+        for (let i = 0; i < 24; i++) end = next(end);
+        for (let p = start(id); p <= end; p = next(p)) {
+          const state = paid(id, p) <= 0 ? "" : paid(id, p) >= due(id, p) ? " (paid)" : " (part paid)";
+          month.add(new Option(`${p} · ${label(p)}${state}`, p));
+        }
+        month.value = open || "";
+        const last = rows(id).filter((c) => num(c.Amount_Paid) > 0).map((c) => String(c.Period).slice(0, 7)).sort().at(-1);
+        const loan = db.Loans.find((l) => l.Member_ID === id && ["Polling", "Pending_Vote", "Awaiting_Treasurer", "Active"].includes(l.Status));
+        [`Last paid: ${last ? label(last) : "none"}`, `Loan: ${loan ? loan.Status.replace(/_/g, " ") : "none open"}`,
+          open ? `Autofilled: ${label(open)}` : "No rate found"].forEach((t) => badges.append(el("span", t, "badge")));
+      }
+
+      function update() {
+        const id = who.value, total = Math.floor(num(amount.value)), p = month.value;
+        month.setCustomValidity(id && p && due(id, p) > 0 && paid(id, p) >= due(id, p) ? "That month is already fully paid." : "");
+        preview.replaceChildren();
+        if (month.validationMessage && p) preview.append(el("p", month.validationMessage, "invalid-note"));
+        if (!id || total <= 0) return;
+        const lines = allocate(id, total);
+        preview.append(el("h3", "Split preview (nothing is saved yet)"));
+        lines.forEach((line) => {
+          const b = el("button", `${label(line.p)}: ${money(line.part)} ${line.full ? "(completes month)" : "(carryover, part paid)"}`, "split");
+          b.type = "button";
+          b.onclick = () => {
+            draft = { id, rest: total - line.part };
+            month.value = line.p;
+            amount.value = line.part;
+            update();
+            if (draft.rest) preview.append(el("p", `Press Record contribution. ${money(draft.rest)} will be left to record.`));
+          };
+          preview.append(b);
+        });
+        if (lines.length > 1) preview.append(el("p", `Tap each line, oldest first, and save it. Saving now puts all ${money(total)} on one month.`, "invalid-note"));
+      }
+
+      who.addEventListener("change", () => { draft = null; fillMonths(); update(); });
+      month.addEventListener("change", update);
+      amount.addEventListener("input", () => { draft = null; update(); });
+      if (draft?.rest) { who.value = draft.id; amount.value = draft.rest; }
+      draft = null;
+      fillMonths();
+      update();
+    }
+
+    const refreshUi = () => { if (db && me) { showCredit(); enhanceForm(); } };
+    const watch = new MutationObserver(refreshUi);
+    ["#history", "#treasurer"].forEach((s) => watch.observe(document.querySelector(s), { childList: true }));
+  })();
+  </script>
 </body>
 </html>

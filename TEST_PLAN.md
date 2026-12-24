@@ -15,5 +15,18 @@
 | 9 | Treasurer's own loan | Treasurer requests. Run A: 4 Yes, 2 No. Run B: 3 Yes, 3 No. Run C: 3 Yes, deadline passes. | A is `Active`; B and C are `Declined`. Treasurer's vote returns `SELF_VOTE`; verdict returns `SELF_VERDICT`. | ☐ |
 | 10 | Repayment auto-clear | Active loan of 5,000 (repayable 5,500). Record 1,100, then try 5,000, then record 4,400. | After 1,100: outstanding 4,400, `Active`. 5,000 returns `OVERPAYMENT`. After 4,400: `Repaid`, and member can borrow again if not in arrears. | ☐ |
 
-**Result:** ___ / 10 passed. Tester: ______ Date: ______
+### Treasurer entry, credit and phone checks
+
+Setup for 11-14: contribution `300`, a test member with alias `Amani` who is paid up to the current month, with no later rows. Examples assume the current month is December 2026.
+
+| # | Flow | Steps | Pass when | ✓ |
+|---|---|---|---|---|
+| 11 | Alias lookup | As Treasurer, open Dashboard, choose `Amani` under Record contribution. | Badges show last paid `Dec 2026`, loan status and `Autofilled: Jan 2027`. Month is a list of `YYYY-MM` values, not a text box. Amount is editable. Changing member updates all of them. | ☐ |
+| 12 | 1,000 split + 100 carryover | Choose `Amani`, type `1000`. Tap each preview line, oldest first, pressing Record contribution after each. | Preview shows Jan, Feb, Mar 2027 at 300 and Apr 2027 at 100 (carryover). After each save the member and remaining amount stay filled in. Four rows exist, totalling 1,000. | ☐ |
+| 13 | Credit, both roles | After 12, view Dashboard and Contributions as Treasurer, then as Amani. | Treasurer sees "Amani: KES 1,000 paid ahead: covers Jan 2027 to Mar 2027, plus KES 100 carried toward Apr 2027". Amani sees the same as "You" and no other member's credit. | ☐ |
+| 14 | Validation | Choose a month marked `(paid)` and press Record. Then try amounts blank, `0` and `10.5`. | Nothing is saved. The field is marked and a message explains why. | ☐ |
+| 15 | Phone layout | At 320 px and 390 px width (or two real phones), open every tab, the loan dialog and the Treasurer console, in light and dark mode. | The page never scrolls sideways (the tab bar may scroll by itself). | ☐ |
+| 16 | Apps Script redeployment | Note the `/exec` URL. Paste the new code, then Manage deployments, New version, Deploy. Reload the site. | URL unchanged, sign-in and one save work, and a request with a wrong code is rejected. | ☐ |
+
+**Result:** ___ / 16 passed. Tester: ______ Date: ______
 Record each failure with the flow number, what you did, and the exact error shown.

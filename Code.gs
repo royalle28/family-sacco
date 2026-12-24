@@ -1,21 +1,15 @@
 /**
- * Family SACCO: Google Apps Script Web App bridge (BE-01 to BE-05)
+ * Family SACCO: Apps Script Web App bridge (BE-02).
  *
- * SETUP
- *   1. Open "Family_SACCO_Record_Sheets" > Extensions > Apps Script, paste this file, Save.
- *   2. Run generateMissingTokens() once from the editor (creates TOKEN_<Member_ID>).
- *      Give each member their own token privately. Never commit tokens to GitHub.
- *   3. Deploy > New deployment > Web app. Execute as: Me. Access: Anyone.
- *      Later edits: Deploy > Manage deployments > Edit > New version (same URL).
+ * Deploy: Extensions > Apps Script (bound to the sheet) > Deploy > Web app,
+ * Execute as: Me, Access: Anyone. To keep the same URL:
+ * Manage deployments > Edit > New version.
  *
- * REQUESTS
- *   GET  .../exec?email=..&token=..[&tab=Members]
- *   POST .../exec   body: {"action":"..","email":"..","token":"..","data":{..}}
- *   POST with Content-Type "text/plain;charset=utf-8" (Apps Script cannot answer
- *   a CORS preflight). Action "getData" keeps the token out of the URL.
+ * Script Properties (required): TOKEN_M01 ... TOKEN_M07, one long random
+ * secret per member. Never put them in the sheet or the repo.
+ * See API_CONTRACT.md for requests and responses.
  */
-// Exact tab names and column headers. Columns are matched by header name,
-// and this script never writes to the sheet.
+
 var SCHEMA = {
   Config: ['Setting_Key', 'Setting_Value', 'Effective_Date', 'Notes'],
   Members: ['Member_ID', 'Alias', 'Full_Name', 'Email', 'Role', 'Status', 'Join_Date',
@@ -35,777 +29,488 @@ var SCHEMA = {
     'Message_or_Details', 'Comments_Summary']
 };
 
-// Config Setting_Key names. These must match the keys in your Config tab.
-var CONFIG_KEYS = {
-  contributionInitial: 'Contribution_Rate_Initial',
-  contributionCurrent: 'Contribution_Rate_Current',
-  interestPct: 'Loan_Interest_Rate_Pct',
-  pollDays: 'Loan_Poll_Duration_Days',
-  bankBaseline: 'Bank_Baseline_Offset' // optional: opening balance not in the records
-};
-var PAYMENT_PLANS = ['Monthly', 'Weekly'];
-var FORUM_TYPES = ['Post', 'Recommendation', 'Event'];
-var MAX_FAILS = 5;
-var LOCKOUT_SECONDS = 900;
+// Config keys that define the monthly contribution (values are read, never coded).
+var RATE_KEYS = ['Contribution_Rate_Initial', 'Contribution_Rate_Current', 'CONTRIBUTION_AMOUNT'];
+var OPEN_LOAN = ['Polling', 'Pending_Vote', 'Awaiting_Treasurer', 'Active'];
+var MAX_ADVANCE_MONTHS = 24; // typo guard, e.g. 30000 entered for 3000
+var LOCK_MS = 20000;
 
-var ACTIONS = {
-  recordContribution: { run: recordContribution_, treasurer: true },
-  updateConfig: { run: updateConfig_, treasurer: true },
-  updateBankBalance: { run: updateBankBalance_, treasurer: true },
-  requestLoan: { run: requestLoan_ },
-  castVote: { run: castVote_ },
-  treasurerLoanVerdict: { run: treasurerLoanVerdict_, treasurer: true },
-  recordLoanPayment: { run: recordLoanPayment_, treasurer: true },
-  postForumComment: { run: postForumComment_ }
-};
+/* ---------- Entry points ---------- */
 
 function doGet(e) {
-  try {
-    var params = (e && e.parameter) || {};
+  var p = (e && e.parameter) || {};
+  return handle_('getTab', function () {
     var ctx = context_();
-    authenticate_(ctx, params.email, params.token);
-    tryCloseExpired_(ctx);
-    return respond_('getData', true, getData_(ctx, params.tab), null);
-  } catch (err) {
-    return fail_('getData', err);
-  }
+    var viewer = authenticate_(ctx, p.token, p.email);
+    var data = readAll_(ctx, viewer);
+    var tab = p.tab || 'all';
+    if (tab === 'all') return data;
+    if (!SCHEMA[tab]) fail_('VALIDATION', 'tab: unknown tab "' + tab + '"');
+    var out = { viewer: data.viewer, generatedAt: data.generatedAt };
+    out[tab] = data[tab];
+    return out;
+  });
 }
 
 function doPost(e) {
-  var action = '';
-  try {
-    var body;
-    try {
-      body = JSON.parse((e && e.postData && e.postData.contents) || '{}') || {};
-    } catch (parseError) {
-      // The parser's own message can quote the body, which holds the token.
-      throw appError_('Request body must be valid JSON');
-    }
-    action = String(body.action || '');
-    var isRead = action === 'getData' || action === 'getBankSummary';
-    if (!isRead && !Object.prototype.hasOwnProperty.call(ACTIONS, action)) {
-      action = '';
-      throw appError_('Unknown action');
-    }
-    var ctx = context_();
-    var user = authenticate_(ctx, body.email, body.token);
+  var body = null;
+  try { body = JSON.parse(e.postData.contents); } catch (err) { /* reported below */ }
+  var action = body && typeof body.action === 'string' ? body.action : '';
+  return handle_(action, function () {
+    if (!body) fail_('VALIDATION', 'body: must be a JSON object');
     var data = body.data || {};
 
-    if (action === 'getData') {
-      tryCloseExpired_(ctx);
-      return respond_(action, true, getData_(ctx, data.tab), null);
-    }
-    if (action === 'getBankSummary') {
-      return respond_(action, true, getBankSummary_(ctx), null);
-    }
-
-    var lock = LockService.getScriptLock();
-    lock.waitLock(20000);
-    try {
-      // Re-read the member inside the lock so role and arrears are current.
-      user = findMember_(ctx, user.Member_ID);
-      // updateConfig is exempt so a bad Config row can still be repaired.
-      if (action !== 'updateConfig') {
-        recalculateMemberBalances_(ctx, true);
-        user = findMember_(ctx, user.Member_ID);
-      }
-      if (ACTIONS[action].treasurer && user.Role !== 'Treasurer') {
-        throw appError_('Treasurer only');
-      }
-      closeExpired_(ctx);
-      var result = ACTIONS[action].run(ctx, user, data);
-      // The action is saved by now. A refresh problem must not report failure,
-      // or the user would retry and record it twice.
+    if (action === 'recordContribution') {
+      var lock = LockService.getScriptLock();
+      if (!lock.tryLock(LOCK_MS)) fail_('BUSY', 'Another update is running. Try again.');
       try {
-        recalculateMemberBalances_(ctx, true);
-      } catch (refreshError) {
-        console.error('Balance refresh failed: ' + refreshError.message);
+        var ctx = context_(); // read inside the lock
+        var actor = authenticate_(ctx, body.token, body.email);
+        requireTreasurer_(actor);
+        return recordContribution_(ctx, actor, data, body.requestId || data.requestId);
+      } finally {
+        SpreadsheetApp.flush();
+        lock.releaseLock();
       }
-      SpreadsheetApp.flush();
-      return respond_(action, true, result, null);
-    } finally {
-      lock.releaseLock();
     }
-  } catch (err) {
-    return fail_(action, err);
-  }
-}
 
-/** Run once from the editor. Existing tokens are left alone. */
-function generateMissingTokens() {
-  var props = PropertiesService.getScriptProperties();
-  table_(context_(), 'Members').rows.forEach(function (m) {
-    var key = 'TOKEN_' + m.Member_ID;
-    if (!props.getProperty(key)) {
-      props.setProperty(key, Utilities.getUuid().replace(/-/g, '').slice(0, 16));
+    var c = context_();
+    var viewer = authenticate_(c, body.token, body.email);
+    if (action === 'getData') return readAll_(c, viewer);
+    if (action === 'getMemberSummary') {
+      var self = viewer.Role !== 'Treasurer';
+      var target = self && !hasMemberInput_(data) ? viewer : resolveMember_(c, data);
+      if (self && target.Member_ID !== viewer.Member_ID) {
+        fail_('FORBIDDEN', 'You can only view your own summary.');
+      }
+      return { summary: summarize_(c, target) };
     }
+    fail_('UNKNOWN_ACTION', 'Action "' + action + '" is not available yet.');
   });
 }
+
+function handle_(action, fn) {
+  var result;
+  try {
+    result = { ok: true, action: action, data: fn(), error: null };
+  } catch (err) {
+    var message = String((err && err.message) || err);
+    if (!(err && err.isApi)) message = 'SERVER_ERROR: ' + message;
+    result = { ok: false, action: action, data: {}, error: message };
+  }
+  return ContentService.createTextOutput(JSON.stringify(result))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function fail_(code, message) {
+  var err = new Error(code + ': ' + message);
+  err.isApi = true;
+  throw err;
+}
+
+/* ---------- Reading ---------- */
 
 function context_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  return { ss: ss, tz: ss.getSpreadsheetTimeZone(), props: PropertiesService.getScriptProperties() };
+  var tz = ss.getSpreadsheetTimeZone();
+  var now = new Date();
+  var ctx = {
+    ss: ss, tz: tz, tabs: {},
+    today: Utilities.formatDate(now, tz, 'yyyy-MM-dd'),
+    now: Utilities.formatDate(now, tz, "yyyy-MM-dd'T'HH:mm:ssXXX")
+  };
+  ctx.month = ctx.today.slice(0, 7);
+  return ctx;
 }
 
-function authenticate_(ctx, email, token) {
-  email = String(email || '').trim().toLowerCase();
-  token = String(token || '');
-  if (!email || !token) throw appError_('Unauthorized');
-
-  var cache = CacheService.getScriptCache();
-  var fails = Number(cache.get('FAIL_' + email)) || 0;
-  if (fails >= MAX_FAILS) throw appError_('Too many failed attempts. Try again later.');
-
-  var matches = table_(ctx, 'Members').rows.filter(function (m) {
-    return String(m.Email).trim().toLowerCase() === email && m.Status === 'Active';
+/** Rows keyed by header; each keeps its sheet row number in a hidden _row. */
+function tab_(ctx, name) {
+  if (ctx.tabs[name]) return ctx.tabs[name];
+  var sheet = ctx.ss.getSheetByName(name);
+  if (!sheet) fail_('SHEET_DATA', 'Missing tab: ' + name);
+  var values = sheet.getDataRange().getValues();
+  var headers = values[0].map(function (h) { return String(h).trim(); });
+  var col = {};
+  SCHEMA[name].forEach(function (column) {
+    col[column] = headers.indexOf(column);
+    if (col[column] === -1) fail_('SHEET_DATA', 'Missing column ' + column + ' in ' + name);
   });
-  var member = matches.length === 1 ? matches[0] : null;
-  if (!member || ctx.props.getProperty('TOKEN_' + member.Member_ID) !== token) {
-    cache.put('FAIL_' + email, String(fails + 1), LOCKOUT_SECONDS);
-    throw appError_('Unauthorized');
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    if (String(values[r][col[SCHEMA[name][0]]]).trim() === '') continue;
+    var rec = {};
+    SCHEMA[name].forEach(function (column) {
+      var v = values[r][col[column]];
+      rec[column] = column === 'Period' ? cellPeriod_(ctx, v) : toJson_(ctx, v);
+    });
+    Object.defineProperty(rec, '_row', { value: r + 1 });
+    rows.push(rec);
   }
-  return member;
+  ctx.tabs[name] = { sheet: sheet, col: col, width: headers.length, rows: rows };
+  return ctx.tabs[name];
 }
 
-function getData_(ctx, tab) {
-  var names = Object.keys(SCHEMA);
-  if (tab) {
-    if (names.indexOf(tab) === -1) throw appError_('Unknown tab');
-    names = [tab];
-  }
-  var data = {};
-  names.forEach(function (name) { data[name] = readTab_(ctx.ss, name, ctx.tz); });
+function toJson_(ctx, v) {
+  if (Object.prototype.toString.call(v) !== '[object Date]') return v;
+  var timed = Utilities.formatDate(v, ctx.tz, 'HHmmss') !== '000000';
+  return Utilities.formatDate(v, ctx.tz, timed ? "yyyy-MM-dd'T'HH:mm:ssXXX" : 'yyyy-MM-dd');
+}
+
+/** Sheets may turn "2026-03" into a date, so normalise both forms. */
+function cellPeriod_(ctx, v) {
+  var s = String(toJson_(ctx, v)).trim();
+  var m = s.match(/^(\d{4}-(0[1-9]|1[0-2]))(-\d{2}.*)?$/);
+  return m ? m[1] : s; // invalid text is kept and rejected where it matters
+}
+
+function readAll_(ctx, viewer) {
+  var data = {
+    viewer: { Member_ID: viewer.Member_ID, Role: viewer.Role },
+    generatedAt: ctx.now
+  };
+  Object.keys(SCHEMA).forEach(function (name) {
+    data[name] = tab_(ctx, name).rows.map(function (r) { return Object.assign({}, r); });
+  });
+  var treasurer = viewer.Role === 'Treasurer';
+  data.memberSummaries = [];
+  data.Members.forEach(function (m) {
+    var own = m.Member_ID === viewer.Member_ID;
+    if (m.Status === 'Active') {
+      var s = summarize_(ctx, m);
+      applySummary_(m, s);
+      if (treasurer || own) data.memberSummaries.push(s);
+    }
+    if (!treasurer && !own) m.Email = '';
+  });
   return data;
 }
 
-// ---------------- Balances ----------------
-
-/** Run from the editor to write current balances into Members. */
-function syncBalancesNow() {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    recalculateMemberBalances_(context_(), true);
-    SpreadsheetApp.flush();
-  } finally {
-    lock.releaseLock();
-  }
+function applySummary_(row, s) {
+  row.Expected_Total = s.expectedTotal;
+  row.Paid_Total = s.paidTotal;
+  row.Arrears_Balance = s.arrearsBalance;
+  row.Loan_Eligible = s.loanEligible ? 'YES' : 'NO';
 }
 
-/**
- * Totals for each Active member from their join month (or the month contributions
- * began, if later or if Join_Date is blank) through the current month.
- * With writeSheet true, changed values are written to Members.
- */
-function recalculateMemberBalances_(ctx, writeSheet) {
-  var current = dayKey_(ctx, new Date()).slice(0, 7);
-  var schedule = contributionSchedule_(ctx);
-  var members = table_(ctx, 'Members');
-  var contributions = table_(ctx, 'Contributions').rows;
-  var loans = table_(ctx, 'Loans').rows;
+/* ---------- Identity ---------- */
 
-  var results = members.rows.filter(function (m) { return m.Status === 'Active'; })
-    .map(function (m) {
-      var joined = m.Join_Date ? periodKey_(ctx, m.Join_Date) : '';
-      var month = joined > schedule.startMonth ? joined : schedule.startMonth;
-      if (!month) {
-        throw appError_('Set Effective_Date on ' + CONFIG_KEYS.contributionInitial);
-      }
-      var expected = 0;
-      while (month <= current) {
-        expected += schedule.rateFor(month);
-        month = nextMonth_(month);
-      }
-      var paid = contributions.reduce(function (sum, r) {
-        if (r.Member_ID !== m.Member_ID || periodKey_(ctx, r.Period) > current) return sum;
-        return sum + cellNumber_(r.Amount_Paid, 'Contributions.Amount_Paid');
-      }, 0);
-      var arrears = money_(expected - paid);
-      var open = loans.some(function (l) { return l.Member_ID === m.Member_ID && isOpenLoan_(l); });
-      var values = {
-        Expected_Total: money_(expected),
-        Paid_Total: money_(paid),
-        Arrears_Balance: arrears,
-        Loan_Eligible: arrears <= 0 && !open ? 'Yes' : 'No'
-      };
-      if (writeSheet) {
-        Object.keys(values).forEach(function (column) {
-          if (m[column] !== values[column]) set_(members, m, column, values[column]);
-        });
-      }
-      values.Member_ID = m.Member_ID;
-      return values;
+function authenticate_(ctx, token, email) {
+  if (!token) fail_('UNAUTHORIZED', 'token is required.');
+  var props = PropertiesService.getScriptProperties();
+  var found = tab_(ctx, 'Members').rows.filter(function (m) {
+    return props.getProperty('TOKEN_' + m.Member_ID) === String(token);
+  });
+  var m = found.length === 1 ? found[0] : null;
+  if (!m || m.Status !== 'Active' ||
+      (email && norm_(email) !== norm_(m.Email))) {
+    fail_('UNAUTHORIZED', 'Email or token is incorrect.');
+  }
+  return m;
+}
+
+function requireTreasurer_(member) {
+  if (member.Role !== 'Treasurer') fail_('FORBIDDEN', 'Treasurer only.');
+}
+
+function norm_(v) { return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').toLowerCase(); }
+
+var MEMBER_FIELDS = ['memberId', 'Member_ID', 'member_id', 'member', 'alias', 'Alias', 'memberLabel'];
+
+function hasMemberInput_(data) {
+  return MEMBER_FIELDS.some(function (f) { return norm_(data[f]) !== ''; });
+}
+
+/** Accepts ID, alias, full name, or a label such as "Member 2 (M02)". */
+function resolveMember_(ctx, data) {
+  var members = tab_(ctx, 'Members').rows;
+  function exact(text) {
+    return members.filter(function (m) {
+      return [m.Member_ID, m.Alias, m.Full_Name].some(function (k) {
+        return norm_(k) !== '' && norm_(k) === text;
+      });
     });
-  return results;
-}
-
-/** Opening offset + contributions - loan principal paid out + loan repayments. */
-function computeExpectedBankBalance_(ctx, baselineOffset) {
-  var offset = cellNumber_(baselineOffset, CONFIG_KEYS.bankBaseline);
-  function total(tab, column, include) {
-    return money_(table_(ctx, tab).rows.reduce(function (sum, r) {
-      return include && !include(r) ? sum : sum + cellNumber_(r[column], tab + '.' + column);
-    }, 0));
   }
-  var contributions = total('Contributions', 'Amount_Paid');
-  var loansOut = total('Loans', 'Requested_Amount', function (l) {
-    return l.Status === 'Approved' || l.Status === 'Cleared';
-  });
-  var repayments = total('Loan_Payments', 'Amount_Paid');
-  return {
-    expectedBalance: money_(offset + contributions - loansOut + repayments),
-    baselineOffset: offset,
-    totalContributions: contributions,
-    totalLoansOut: loansOut,
-    totalRepayments: repayments
-  };
-}
-
-function getBankSummary_(ctx) {
-  var row = table_(ctx, 'Config').rows.filter(function (r) {
-    return r.Setting_Key === CONFIG_KEYS.bankBaseline;
-  })[0];
-  var summary = computeExpectedBankBalance_(ctx, row ? row.Setting_Value : 0);
-  summary.asOf = dayKey_(ctx, new Date());
-  return summary;
-}
-
-// ---------------- Actions ----------------
-
-/** data: { memberId, payments: [{ period: "YYYY-MM", amount, paymentDate?, notes? }] } */
-function recordContribution_(ctx, user, data) {
-  var member = findMember_(ctx, required_(data.memberId, 'memberId'));
-  var schedule = contributionSchedule_(ctx);
-  var joined = member.Join_Date ? periodKey_(ctx, member.Join_Date) : '';
-  var list = data.payments;
-  if (!Array.isArray(list) || !list.length || list.length > 60) {
-    throw appError_('payments must contain 1 to 60 items');
-  }
-  var t = table_(ctx, 'Contributions');
-  var paid = {};
-  var seen = {};
-  t.rows.forEach(function (r) {
-    if (r.Member_ID !== member.Member_ID) return;
-    var p = periodKey_(ctx, r.Period);
-    seen[p] = true;
-    paid[p] = money_((paid[p] || 0) + Number(r.Amount_Paid || 0));
-  });
-
-  // Validate every item before writing any of them.
-  var nextId = idMaker_(t, 'Tx_ID', 'T');
-  var records = list.map(function (item) {
-    if (!item || typeof item !== 'object') throw appError_('Each payment must be an object');
-    var period = String(item.period || '');
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw appError_('period must be YYYY-MM');
-    var amount = positive_(item.amount, 'amount');
-    if (joined && period < joined) throw appError_(period + ' is before the member joined');
-    var expected = schedule.rateFor(period);
-    var total = money_((paid[period] || 0) + amount);
-    if (total > expected) {
-      throw appError_(period + ' would be overpaid; split the advance into separate months');
-    }
-    var record = {
-      Tx_ID: nextId(), Member_ID: member.Member_ID, Alias: text_(member.Alias),
-      Period: text_(period),
-      // Expected only on a period's first row, so column sums are not doubled.
-      Expected_Amount: seen[period] ? 0 : expected,
-      Amount_Paid: amount, Payment_Date: date_(ctx, item.paymentDate),
-      Status: total >= expected ? 'Paid' : 'Partial',
-      Confirmed_By: user.Member_ID, Notes: text_(item.notes)
-    };
-    paid[period] = total;
-    seen[period] = true;
-    return record;
-  });
-  records.forEach(function (r) { append_(t, r); });
-  return { txIds: records.map(function (r) { return r.Tx_ID; }) };
-}
-
-/** data: { key, value, effectiveDate? }. effectiveDate picks the row if a key repeats. */
-function updateConfig_(ctx, user, data) {
-  var t = table_(ctx, 'Config');
-  var rows = t.rows.filter(function (r) { return r.Setting_Key === data.key; });
-  if (data.effectiveDate) {
-    rows = rows.filter(function (r) { return dayKey_(ctx, r.Effective_Date) === data.effectiveDate; });
-  }
-  if (!rows.length) throw appError_('No matching Config row');
-  if (rows.length > 1) throw appError_('Several rows match; send effectiveDate');
-
-  var value = data.value;
-  if (value === undefined || value === null || value === '') throw appError_('value is required');
-  if (data.key === CONFIG_KEYS.contributionInitial || data.key === CONFIG_KEYS.contributionCurrent) value = positive_(value, 'value');
-  if (data.key === CONFIG_KEYS.interestPct) value = nonNegative_(value, 'value');
-  if (data.key === CONFIG_KEYS.pollDays) value = positive_(value, 'value');
-  if (typeof value === 'string') value = text_(value);
-  set_(t, rows[0], 'Setting_Value', value);
-  return { key: data.key };
-}
-
-/** data: { expectedBalance, actualBalance, notes? } */
-function updateBankBalance_(ctx, user, data) {
-  var expected = nonNegative_(data.expectedBalance, 'expectedBalance');
-  var actual = nonNegative_(data.actualBalance, 'actualBalance');
-  var difference = money_(actual - expected);
-  var t = table_(ctx, 'Bank_Log');
-  var id = idMaker_(t, 'Log_ID', 'B')();
-  var rowNumber = append_(t, {
-    Log_ID: id, Date: new Date(), Expected_Balance: expected, Actual_Bank_Balance: actual,
-    Difference: difference, Confirmed_By: user.Member_ID, Notification_Sent: 'No',
-    Notes: text_(data.notes)
-  });
-
-  var sent = 0;
-  var failed = [];
-  var message = 'The family SACCO bank balance was updated by ' + user.Alias + '.\n\n' +
-    'Expected: KES ' + expected + '\nActual: KES ' + actual + '\nDifference: KES ' + difference +
-    (data.notes ? '\nNotes: ' + data.notes : '');
-  table_(ctx, 'Members').rows.forEach(function (m) {
-    if (m.Status !== 'Active') return;
-    try {
-      MailApp.sendEmail(String(m.Email).trim(), 'Family SACCO: bank balance update', message);
-      sent++;
-    } catch (err) {
-      failed.push(m.Member_ID);
-    }
-  });
-  var status = failed.length ? (sent ? 'Partial' : 'No') : 'Yes';
-  set_(t, { _row: rowNumber }, 'Notification_Sent', status);
-  return { logId: id, difference: difference, emailsSent: sent, emailsFailed: failed };
-}
-
-/** data: { amount, reason, paymentPlan: "Monthly"|"Weekly" } */
-function requestLoan_(ctx, user, data) {
-  var amount = positive_(data.amount, 'amount');
-  var reason = required_(data.reason, 'reason');
-  if (PAYMENT_PLANS.indexOf(data.paymentPlan) === -1) {
-    throw appError_('paymentPlan must be Monthly or Weekly');
-  }
-  if (user.Arrears_Balance === '' || isNaN(Number(user.Arrears_Balance))) {
-    throw appError_('Arrears_Balance is not a number; ask the Treasurer to check Members');
-  }
-  if (Number(user.Arrears_Balance) > 0) throw appError_('Clear your arrears first');
-
-  var loans = table_(ctx, 'Loans');
-  var open = loans.rows.some(function (l) {
-    return l.Member_ID === user.Member_ID && isOpenLoan_(l);
-  });
-  if (open) throw appError_('You already have a pending or active loan');
-
-  var now = new Date();
-  var today = dayKey_(ctx, now);
-  var rate = configNumber_(ctx, CONFIG_KEYS.interestPct, today);
-  var days = configNumber_(ctx, CONFIG_KEYS.pollDays, today);
-  if (days <= 0) throw appError_(CONFIG_KEYS.pollDays + ' must be above 0');
-  var total = money_(amount * (1 + rate / 100));
-  var deadline = new Date(now.getTime() + days * 86400000);
-  var polls = table_(ctx, 'Polls_Votes');
-  var loanId = idMaker_(loans, 'Loan_ID', 'L')();
-  var pollId = idMaker_(polls, 'Poll_ID', 'P')();
-
-  // Clear any stale vote list left by a manually deleted loan with the same ID.
-  ctx.props.deleteProperty('VOTED_' + loanId);
-  append_(loans, {
-    Loan_ID: loanId, Member_ID: user.Member_ID, Reason: text_(reason), Requested_Amount: amount,
-    Interest_Rate_Pct: rate, Total_Repayable: total, Payment_Plan: data.paymentPlan,
-    Request_Date: now, Poll_Deadline: deadline, Status: 'Pending', Treasurer_Verdict_Note: ''
-  });
-  append_(polls, {
-    Poll_ID: pollId, Type: 'Loan', Related_Loan_ID: loanId,
-    Title_or_Question: text_('Loan ' + loanId + ': ' + user.Alias + ' requests KES ' + amount),
-    Created_By: user.Member_ID, Deadline: deadline, Votes_Yes: 0, Votes_No: 0,
-    Status: 'Open', Result: ''
-  });
-  return { loanId: loanId, pollId: pollId, totalRepayable: total };
-}
-
-/** data: { loanId, vote: "Yes"|"No" } */
-function castVote_(ctx, user, data) {
-  if (data.vote !== 'Yes' && data.vote !== 'No') throw appError_('vote must be Yes or No');
-  var loans = table_(ctx, 'Loans');
-  var loan = findRow_(loans, 'Loan_ID', required_(data.loanId, 'loanId'));
-  if (loan.Member_ID === user.Member_ID) throw appError_('You cannot vote on your own loan');
-  var polls = table_(ctx, 'Polls_Votes');
-  var poll = findRow_(polls, 'Related_Loan_ID', loan.Loan_ID);
-  if (poll.Status !== 'Open' || loan.Status !== 'Pending') throw appError_('Voting is closed');
-
-  var key = 'VOTED_' + loan.Loan_ID;
-  var voted = JSON.parse(ctx.props.getProperty(key) || '[]');
-  if (voted.indexOf(user.Member_ID) !== -1) throw appError_('You have already voted');
-
-  var column = data.vote === 'Yes' ? 'Votes_Yes' : 'Votes_No';
-  set_(polls, poll, column, Number(poll[column] || 0) + 1);
-  voted.push(user.Member_ID);
-  ctx.props.setProperty(key, JSON.stringify(voted));
-  settlePoll_(ctx, loans, loan, polls, poll, false);
-  return { loanId: loan.Loan_ID, loanStatus: loan.Status };
-}
-
-/** data: { loanId, verdict: "Approved"|"Declined", note } */
-function treasurerLoanVerdict_(ctx, user, data) {
-  if (data.verdict !== 'Approved' && data.verdict !== 'Declined') {
-    throw appError_('verdict must be Approved or Declined');
-  }
-  var loans = table_(ctx, 'Loans');
-  var loan = findRow_(loans, 'Loan_ID', required_(data.loanId, 'loanId'));
-  if (loan.Member_ID === user.Member_ID) {
-    throw appError_('Your own loan is decided by the members\' vote');
-  }
-  if (loan.Status !== 'Pending') throw appError_('Loan is not pending');
-  var polls = table_(ctx, 'Polls_Votes');
-  var poll = findRow_(polls, 'Related_Loan_ID', loan.Loan_ID);
-  if (poll.Status === 'Open') throw appError_('Voting is still open');
-  var note = data.verdict === 'Declined' ? required_(data.note, 'note') : String(data.note || '');
-  set_(loans, loan, 'Treasurer_Verdict_Note', text_(note));
-  set_(loans, loan, 'Status', data.verdict);
-  set_(polls, poll, 'Result', data.verdict);
-  return { loanId: loan.Loan_ID, status: data.verdict };
-}
-
-/** data: { loanId, amount, paymentDate?, notes? } */
-function recordLoanPayment_(ctx, user, data) {
-  var amount = positive_(data.amount, 'amount');
-  var loans = table_(ctx, 'Loans');
-  var loan = findRow_(loans, 'Loan_ID', required_(data.loanId, 'loanId'));
-  if (loan.Status !== 'Approved') throw appError_('Loan is not approved and outstanding');
-  var total = positive_(loan.Total_Repayable, 'Total_Repayable');
-  var payments = table_(ctx, 'Loan_Payments');
-  var before = payments.rows.reduce(function (sum, p) {
-    return p.Loan_ID === loan.Loan_ID ? sum + Number(p.Amount_Paid || 0) : sum;
-  }, 0);
-  var outstanding = money_(total - before);
-  if (amount > outstanding) throw appError_('Amount exceeds outstanding balance of ' + outstanding);
-
-  var id = idMaker_(payments, 'Payment_ID', 'LP')();
-  append_(payments, {
-    Payment_ID: id, Loan_ID: loan.Loan_ID, Member_ID: loan.Member_ID, Amount_Paid: amount,
-    Payment_Date: date_(ctx, data.paymentDate), Confirmed_By: user.Member_ID,
-    Notes: text_(data.notes)
-  });
-  var remaining = money_(outstanding - amount);
-  if (remaining <= 0) set_(loans, loan, 'Status', 'Cleared');
-  return { paymentId: id, outstanding: remaining };
-}
-
-/** Comment: { itemId, message }. New item: { type, title, message, eventDate? } */
-function postForumComment_(ctx, user, data) {
-  var message = required_(data.message, 'message');
-  var t = table_(ctx, 'Forum_Events');
-  if (data.itemId) {
-    var item = findRow_(t, 'Item_ID', required_(data.itemId, 'itemId'));
-    var line = user.Alias + ' (' + dayKey_(ctx, new Date()) + '): ' + message;
-    var summary = item.Comments_Summary ? item.Comments_Summary + '\n' + line : line;
-    if (summary.length > 49000) throw appError_('This thread is full');
-    set_(t, item, 'Comments_Summary', text_(summary));
-    return { itemId: item.Item_ID };
-  }
-  if (FORUM_TYPES.indexOf(data.type) === -1) {
-    throw appError_('type must be one of: ' + FORUM_TYPES.join(', '));
-  }
-  var id = idMaker_(t, 'Item_ID', 'F')();
-  append_(t, {
-    Item_ID: id, Type: data.type, Title: text_(required_(data.title, 'title')),
-    Event_Date: data.eventDate ? date_(ctx, data.eventDate) : '',
-    Author_ID: user.Member_ID, Message_or_Details: text_(message), Comments_Summary: ''
-  });
-  return { itemId: id };
-}
-
-// ---------------- Poll closing ----------------
-
-/**
- * Closes a poll once everyone eligible has voted or the deadline has passed.
- * Treasurer's own loan: a majority of eligible voters (4 of 6) approves as soon
- * as it is reached; it is declined once unreachable or at the deadline. It is
- * also declined if the Treasurer is in arrears when voting closes.
- */
-function settlePoll_(ctx, loans, loan, polls, poll, expired) {
-  var members = table_(ctx, 'Members').rows;
-  var eligible = members.filter(function (m) {
-    return m.Status === 'Active' && m.Member_ID !== loan.Member_ID;
-  }).length;
-  var yes = Number(poll.Votes_Yes || 0);
-  var no = Number(poll.Votes_No || 0);
-  var done = expired || yes + no >= eligible;
-  var borrower = members.filter(function (m) { return m.Member_ID === loan.Member_ID; })[0];
-  var result;
-  if (borrower && borrower.Role === 'Treasurer') {
-    var needed = Math.floor(eligible / 2) + 1;
-    if (yes >= needed) result = 'Approved';
-    else if (done || eligible - no < needed) result = 'Declined';
-    else return;
-    var note = 'Decided by member vote: ' + yes + ' Yes, ' + no + ' No';
-    // Fail closed: a blank or broken Arrears_Balance does not count as clear.
-    var arrears = borrower.Arrears_Balance === '' ? NaN : Number(borrower.Arrears_Balance);
-    if (!(arrears <= 0)) {
-      result = 'Declined';
-      note = 'Auto-declined: Treasurer arrears ' +
-        (isNaN(arrears) ? 'could not be verified' : 'of KES ' + arrears) +
-        ' when voting closed (' + yes + ' Yes, ' + no + ' No)';
-    }
-    set_(loans, loan, 'Status', result);
-    set_(loans, loan, 'Treasurer_Verdict_Note', note);
-  } else {
-    if (!done) return;
-    result = yes > no ? 'Passed' : yes < no ? 'Failed' : 'Tie';
-  }
-  set_(polls, poll, 'Status', 'Closed');
-  set_(polls, poll, 'Result', result);
-}
-
-function closeExpired_(ctx) {
-  var polls = table_(ctx, 'Polls_Votes');
-  var now = new Date().getTime();
-  var due = polls.rows.filter(function (p) {
-    return p.Type === 'Loan' && p.Status === 'Open' && new Date(p.Deadline).getTime() <= now;
-  });
-  if (!due.length) return;
-  recalculateMemberBalances_(ctx, true);
-  var loans = table_(ctx, 'Loans');
-  due.forEach(function (poll) {
-    // An orphaned poll (loan row deleted by hand) must not block other requests.
-    var loan = loans.rows.filter(function (l) { return l.Loan_ID === poll.Related_Loan_ID; })[0];
-    if (loan && loan.Status === 'Pending') settlePoll_(ctx, loans, loan, polls, poll, true);
-  });
-}
-
-/** For reads: close expired polls if the lock is free; never block or break a read. */
-function tryCloseExpired_(ctx) {
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return;
-  try {
-    closeExpired_(ctx);
-    SpreadsheetApp.flush();
-  } catch (err) {
-    console.error(err);
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-// ---------------- Sheet helpers ----------------
-
-function table_(ctx, name) {
-  var sheet = ctx.ss.getSheetByName(name);
-  if (!sheet || sheet.getLastRow() === 0) throw appError_('Missing tab or header row: ' + name);
-  var values = sheet.getDataRange().getValues();
-  var headers = values[0].map(function (h) { return String(h).trim(); });
-  SCHEMA[name].forEach(function (c) {
-    if (headers.indexOf(c) === -1) throw appError_('Missing column "' + c + '" in tab ' + name);
-  });
-  var rows = values.slice(1).map(function (row, i) {
-    var record = { _row: i + 2 };
-    SCHEMA[name].forEach(function (c) { record[c] = row[headers.indexOf(c)]; });
-    return record;
-  }).filter(function (r) { return String(r[SCHEMA[name][0]]).trim() !== ''; });
-  return { sheet: sheet, headers: headers, rows: rows };
-}
-
-function append_(t, record) {
-  t.sheet.appendRow(t.headers.map(function (h) {
-    return Object.prototype.hasOwnProperty.call(record, h) ? record[h] : '';
-  }));
-  return t.sheet.getLastRow();
-}
-
-function set_(t, row, column, value) {
-  t.sheet.getRange(row._row, t.headers.indexOf(column) + 1).setValue(value);
-  row[column] = value;
-}
-
-function isOpenLoan_(loan) {
-  return loan.Status !== 'Cleared' && loan.Status !== 'Declined';
-}
-
-function findRow_(t, column, value) {
-  var found = t.rows.filter(function (r) { return value && r[column] === value; })[0];
-  if (!found) throw appError_('Not found: ' + column);
-  return found;
-}
-
-function findMember_(ctx, id) {
-  return findRow_(table_(ctx, 'Members'), 'Member_ID', id);
-}
-
-function idMaker_(t, column, prefix) {
-  var n = t.rows.reduce(function (max, r) {
-    return Math.max(max, Number(String(r[column]).replace(/\D/g, '')) || 0);
-  }, 0);
-  return function () { n++; return prefix + ('00' + n).slice(-Math.max(3, String(n).length)); };
-}
-
-// ---------------- Values ----------------
-
-/**
- * Reads Config once. rateFor("YYYY-MM") gives the Current rate from the month of
- * its Effective_Date onwards, and the Initial rate before that.
- */
-function contributionSchedule_(ctx) {
-  var rows = table_(ctx, 'Config').rows;
-  function row(key) {
-    var found = rows.filter(function (r) { return r.Setting_Key === key; });
-    if (found.length !== 1) throw appError_('Config needs exactly one ' + key + ' row');
-    return found[0];
-  }
-  var current = row(CONFIG_KEYS.contributionCurrent);
-  var switchMonth = dayKey_(ctx, current.Effective_Date).slice(0, 7);
-  if (!/^\d{4}-\d{2}$/.test(switchMonth)) {
-    throw appError_('Set Effective_Date (a date) on ' + CONFIG_KEYS.contributionCurrent);
-  }
-  var initial = row(CONFIG_KEYS.contributionInitial);
-  var startMonth = initial.Effective_Date ? periodKey_(ctx, initial.Effective_Date) : '';
-  var currentRate = positive_(current.Setting_Value, current.Setting_Key);
-  var initialRate = positive_(initial.Setting_Value, initial.Setting_Key);
-  return {
-    startMonth: startMonth,
-    rateFor: function (period) {
-      if (period >= switchMonth) return currentRate;
-      if (startMonth && period < startMonth) {
-        throw appError_(period + ' is before contributions began');
+  function match(field, raw) {
+    var hits = exact(norm_(raw));
+    if (!hits.length) {
+      var parts = String(raw).split(/[()\[\]|:\u2013\u2014]|\s-\s/)
+        .map(norm_).filter(Boolean);
+      var sets = parts.map(exact);
+      if (sets.length && sets.every(function (s) { return s.length; })) {
+        hits = sets.reduce(function (a, s) {
+          return a.filter(function (m) { return s.indexOf(m) !== -1; });
+        });
+        if (!hits.length) fail_('VALIDATION', field + ': "' + raw + '" names different members.');
       }
-      return initialRate;
     }
-  };
-}
-
-/** Value of a key in force on the given day (latest Effective_Date not after it). */
-function configNumber_(ctx, key, day) {
-  var best = null;
-  table_(ctx, 'Config').rows.forEach(function (r) {
-    if (r.Setting_Key !== key) return;
-    var from = dayKey_(ctx, r.Effective_Date);
-    if (from <= day && (!best || from >= best.from)) best = { from: from, value: r.Setting_Value };
+    if (!hits.length) fail_('NOT_FOUND', field + ': no member matches "' + raw + '".');
+    if (hits.length > 1) fail_('VALIDATION', field + ': "' + raw + '" is ambiguous; send memberId.');
+    return hits[0];
+  }
+  var chosen = null;
+  MEMBER_FIELDS.forEach(function (field) {
+    if (norm_(data[field]) === '') return;
+    var m = match(field, data[field]);
+    if (chosen && chosen !== m) fail_('VALIDATION', field + ': conflicts with another member field.');
+    chosen = m;
   });
-  if (!best || best.value === '') throw appError_('Config has no ' + key + ' for ' + day);
-  return nonNegative_(best.value, key);
+  if (!chosen) fail_('VALIDATION', 'memberId: choose a member (ID, alias or name).');
+  return chosen;
 }
 
-function dayKey_(ctx, value) {
-  if (Object.prototype.toString.call(value) === '[object Date]') {
-    return Utilities.formatDate(value, ctx.tz, 'yyyy-MM-dd');
-  }
-  return String(value || '').trim();
-}
+/* ---------- Ledger rules ---------- */
 
-/** Accepts "2026-02", "2026-02-01", a date cell, or text such as "Feb 2026". */
-function periodKey_(ctx, value) {
-  var s = dayKey_(ctx, value);
-  if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
-  var d = new Date('1 ' + s);
-  if (isNaN(d.getTime())) throw appError_('Unreadable month or date in the sheet: ' + s);
-  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2);
-}
-
-function date_(ctx, value) {
-  if (!value) return new Date();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    var parsed = Utilities.parseDate(value, ctx.tz, 'yyyy-MM-dd');
-    if (dayKey_(ctx, parsed) === value) return parsed;
-  }
-  throw appError_('Dates must be real dates in YYYY-MM-DD form');
-}
-
-/** Stored as literal text, so user input can never run as a formula. */
-function text_(value) {
-  var s = String(value === undefined || value === null ? '' : value).trim();
-  if (s.length > 49000) throw appError_('Text is too long');
-  return s ? "'" + s : '';
-}
-
-function required_(value, name) {
-  var s = typeof value === 'string' ? value.trim() : '';
-  if (!s) throw appError_(name + ' is required (text)');
-  return s;
-}
-
-/** A sheet cell that should be a number. Blank counts as 0; other text is an error. */
-function cellNumber_(value, label) {
-  var n = Number(value || 0);
-  if (!isFinite(n)) throw appError_(label + ' has a value that is not a number');
-  return n;
-}
-
-function nextMonth_(month) {
-  var y = Number(month.slice(0, 4));
-  var m = Number(month.slice(5, 7)) + 1;
+function addMonth_(period) {
+  var y = Number(period.slice(0, 4)), m = Number(period.slice(5, 7)) + 1;
   if (m > 12) { y++; m = 1; }
   return y + '-' + (m < 10 ? '0' : '') + m;
 }
 
-function money_(n) { return Math.round(n * 100) / 100; }
+/** Latest Config rate effective on or before the 1st of the period. */
+function rateFor_(ctx, period) {
+  var best = null;
+  tab_(ctx, 'Config').rows.forEach(function (c) {
+    var from = String(c.Effective_Date).slice(0, 10);
+    if (RATE_KEYS.indexOf(c.Setting_Key) === -1 || from > period + '-01') return;
+    if (!best || from >= best.from) best = { from: from, value: Number(c.Setting_Value) };
+  });
+  if (!best || !(best.value > 0)) fail_('SHEET_DATA', 'No contribution rate for ' + period);
+  return best.value;
+}
 
-function nonNegative_(value, name) {
-  var usable = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
-  var n = usable ? Number(value) : NaN;
-  if (!isFinite(n) || n < 0) {
-    throw appError_(name + ' must be a number, 0 or more');
+/** One member's contribution rows: paid per month, plus unapplied credit. */
+function ledger_(ctx, member) {
+  var led = { months: {}, credit: 0, creditRow: null, paidTotal: 0 };
+  tab_(ctx, 'Contributions').rows.forEach(function (r) {
+    if (r.Member_ID !== member.Member_ID) return;
+    var amount = Number(r.Amount_Paid) || 0;
+    led.paidTotal += amount;
+    if (r.Status === 'Credit') {
+      led.credit += amount;
+      led.creditRow = led.creditRow || r;
+      return;
+    }
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(r.Period)) {
+      fail_('SHEET_DATA', 'Period: ' + r.Tx_ID + ' must be YYYY-MM.');
+    }
+    var m = led.months[r.Period] || (led.months[r.Period] = { paid: 0, row: r });
+    m.paid += amount;
+  });
+  return led;
+}
+
+function joinMonth_(member) {
+  var p = String(member.Join_Date).slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(p)) {
+    fail_('SHEET_DATA', 'Join_Date is invalid for ' + member.Member_ID);
   }
-  return money_(n);
+  return p;
 }
 
-function positive_(value, name) {
-  var n = nonNegative_(value, name);
-  if (n <= 0) throw appError_(name + ' must be above 0');
-  return n;
-}
-
-/**
- * Returns a tab's rows as objects keyed by header. Empty or header-only tabs
- * return []. Rows with a blank first column (the ID or key) are skipped.
- * A missing tab or column throws, so the frontend never shows partial money data.
- */
-function readTab_(ss, name, timeZone) {
-  var sheet = ss.getSheetByName(name);
-  if (!sheet) throw appError_('Missing tab: ' + name);
-  if (sheet.getLastRow() === 0) return [];
-
-  var values = sheet.getDataRange().getValues();
-  var headers = values[0].map(function (h) { return String(h).trim(); });
-  var columns = SCHEMA[name];
-  var indexes = columns.map(function (column) {
-    var i = headers.indexOf(column);
-    if (i === -1) throw appError_('Missing column "' + column + '" in tab ' + name);
-    return i;
+function summarize_(ctx, member) {
+  var led = ledger_(ctx, member);
+  var unpaid = [], prepaid = [], expected = 0, owed = 0, ahead = 0, lastPaid = null;
+  for (var p = joinMonth_(member); p <= ctx.month; p = addMonth_(p)) {
+    var rate = rateFor_(ctx, p);
+    var paid = led.months[p] ? led.months[p].paid : 0;
+    expected += rate;
+    if (paid < rate) {
+      unpaid.push({ period: p, expected: rate, paid: paid, due: rate - paid });
+      owed += rate - paid;
+    }
+  }
+  Object.keys(led.months).sort().forEach(function (p) {
+    var paid = led.months[p].paid;
+    if (paid >= rateFor_(ctx, p)) lastPaid = p;
+    if (p > ctx.month && paid > 0) { prepaid.push({ period: p, paid: paid }); ahead += paid; }
   });
 
-  return values.slice(1)
-    .filter(function (row) { return String(row[indexes[0]]).trim() !== ''; })
-    .map(function (row) {
-      var record = {};
-      columns.forEach(function (column, c) {
-        record[column] = toJsonValue_(row[indexes[c]], timeZone);
+  var payments = tab_(ctx, 'Loan_Payments').rows;
+  var loans = tab_(ctx, 'Loans').rows.filter(function (l) {
+    return l.Member_ID === member.Member_ID;
+  }).map(function (l) {
+    var repaid = payments.reduce(function (t, x) {
+      return t + (x.Loan_ID === l.Loan_ID ? Number(x.Amount_Paid) || 0 : 0);
+    }, 0);
+    return Object.assign({}, l, { outstanding: Math.max(0, (Number(l.Total_Repayable) || 0) - repaid) });
+  });
+  var open = loans.filter(function (l) { return OPEN_LOAN.indexOf(l.Status) !== -1; });
+  var arrears = owed > 0 ? owed - led.credit : -(led.credit + ahead);
+
+  return {
+    memberId: member.Member_ID, alias: member.Alias, fullName: member.Full_Name,
+    lastPaidPeriod: lastPaid, unpaidMonths: unpaid, prepaidMonths: prepaid,
+    expectedTotal: expected, paidTotal: led.paidTotal, arrearsBalance: arrears,
+    creditBalance: led.credit, overpaymentBalance: led.credit + ahead,
+    activeLoan: open.length ? open[open.length - 1] : null,
+    lastLoan: loans.length ? loans[loans.length - 1] : null,
+    loanEligible: member.Status === 'Active' && arrears <= 0 && !open.length
+  };
+}
+
+/* ---------- recordContribution ---------- */
+
+function recordContribution_(ctx, actor, data, requestId) {
+  var member = resolveMember_(ctx, data);
+  if (member.Status !== 'Active') fail_('VALIDATION', 'memberId: member is not active.');
+
+  var amount = Number(pick_(data, ['amount', 'Amount_Paid']));
+  if (!(amount > 0) || Math.floor(amount) !== amount) {
+    fail_('VALIDATION', 'amount: must be a positive whole number of KES.');
+  }
+  var date = String(pick_(data, ['paymentDate', 'Payment_Date']));
+  var d = new Date(date + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(d.getTime()) ||
+      d.toISOString().slice(0, 10) !== date) {
+    fail_('VALIDATION', 'paymentDate: must be a real date, YYYY-MM-DD.');
+  }
+  if (date > ctx.today) fail_('VALIDATION', 'paymentDate: cannot be in the future.');
+
+  // Optional and advisory: allocation is always oldest-first.
+  var period = String(pick_(data, ['period', 'Period']));
+  if (period && !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+    fail_('VALIDATION', 'Period: must be YYYY-MM.');
+  }
+  var notes = String(pick_(data, ['notes', 'Notes'])).replace(/[\r\n\[\]]+/g, ' ').trim().slice(0, 200);
+  if (/^[=+\-@]/.test(notes)) notes = "'" + notes;
+
+  // Idempotency. Every touched row is tagged [req:ID delta/amount member].
+  var key = String(requestId || '');
+  if (key && !/^[A-Za-z0-9-]{8,64}$/.test(key)) {
+    fail_('VALIDATION', 'requestId: 8-64 letters, digits or hyphens.');
+  }
+  var auto = !key;
+  if (auto) key = 'auto-' + [member.Member_ID, amount, date].join('-');
+  var table = tab_(ctx, 'Contributions');
+  var replay = replay_(ctx, table, key, amount, member);
+  if (replay) {
+    // Without a requestId we cannot tell a retry from a second payment.
+    if (auto) fail_('DUPLICATE', 'amount: same member, amount and date already recorded. ' +
+      'For a genuine second payment, send a new requestId.');
+    return replay;
+  }
+
+  var led = ledger_(ctx, member);
+  var pool = led.credit + amount;
+  var changes = [];
+  var p = joinMonth_(member);
+  // Due months: partial allowed. A row is created even if unpaid ("Missed"),
+  // so that the sheet's SUMIF formulas show the true arrears.
+  for (; p <= ctx.month; p = addMonth_(p)) {
+    var rate = rateFor_(ctx, p);
+    var cur = led.months[p];
+    var paid = cur ? cur.paid : 0;
+    var add = Math.min(pool, Math.max(0, rate - paid));
+    if (add > 0 || !cur) changes.push({ period: p, rate: rate, add: add, cur: cur });
+    pool -= add;
+  }
+  // Future months: whole months only; the remainder stays as credit.
+  for (var n = 0; pool > 0; p = addMonth_(p)) {
+    var r = rateFor_(ctx, p);
+    var c = led.months[p];
+    var need = Math.max(0, r - (c ? c.paid : 0));
+    if (need === 0) continue;
+    if (pool < need) break;
+    if (++n > MAX_ADVANCE_MONTHS) fail_('VALIDATION', 'amount: covers too many months ahead.');
+    changes.push({ period: p, rate: r, add: need, cur: c });
+    pool -= need;
+  }
+  var creditDelta = pool - led.credit;
+  if (creditDelta !== 0) changes.push({ credit: true, add: creditDelta, cur: led.creditRow && { row: led.creditRow } });
+
+  write_(ctx, table, member, actor, changes, { date: date, notes: notes, key: key, amount: amount });
+
+  delete ctx.tabs.Contributions; // re-read what was written
+  SpreadsheetApp.flush();
+  var out = replay_(ctx, tab_(ctx, 'Contributions'), key, amount, member);
+  out.replayed = false;
+  out.warnings = period && !changes.some(function (x) { return x.period === period && x.add > 0; })
+    ? ['No money went to ' + period + '; payments clear the oldest months first.'] : [];
+  return out;
+}
+
+function pick_(data, names) {
+  for (var i = 0; i < names.length; i++) {
+    if (data[names[i]] != null && data[names[i]] !== '') return data[names[i]];
+  }
+  return '';
+}
+
+/** Returns the earlier result for this key, or null if never applied. */
+function replay_(ctx, table, key, amount, member) {
+  var re = new RegExp('\\[req:' + key + ' (-?\\d+)/(\\d+) (\\w+)\\]', 'g');
+  var rows = [], applied = 0;
+  table.rows.forEach(function (row) {
+    var hit, seen = false;
+    re.lastIndex = 0;
+    while ((hit = re.exec(String(row.Notes)))) {
+      if (Number(hit[2]) !== amount || hit[3] !== member.Member_ID) {
+        fail_('VALIDATION', 'requestId: already used for a different payment.');
+      }
+      applied += Number(hit[1]);
+      seen = true;
+    }
+    if (seen) rows.push(Object.assign({}, row));
+  });
+  if (!rows.length) return null;
+  if (applied !== amount) {
+    fail_('PARTIAL_WRITE', 'Only ' + applied + ' of ' + amount + ' was saved. ' +
+      'Check Contributions rows tagged ' + key + ' before retrying.');
+  }
+  var summary = summarize_(ctx, member);
+  var row = Object.assign({}, member);
+  applySummary_(row, summary);
+  return { rows: rows, member: row, summary: summary, replayed: true, warnings: [] };
+}
+
+function write_(ctx, table, member, actor, changes, pay) {
+  var sheet = table.sheet, col = table.col;
+  var nextId = table.rows.reduce(function (max, r) {
+    return Math.max(max, Number(String(r.Tx_ID).replace(/\D/g, '')) || 0);
+  }, 0) + 1;
+  var appended = [];
+
+  changes.forEach(function (ch) {
+    var old = ch.cur ? ch.cur.row : null;
+    var total = (old ? Number(old.Amount_Paid) || 0 : 0) + ch.add;
+    var tag = '[req:' + pay.key + ' ' + ch.add + '/' + pay.amount + ' ' + member.Member_ID + ']';
+    var note = [old ? old.Notes : '', pay.notes, tag].filter(Boolean).join(' ');
+    var expected = ch.credit ? 0 : ch.rate;
+    // Status counts every row for the month, not only the one being edited.
+    var monthPaid = ch.credit ? 0 : (ch.cur ? ch.cur.paid : 0) + ch.add;
+    var values = {
+      Expected_Amount: expected,
+      Amount_Paid: total,
+      Payment_Date: ch.add !== 0 ? pay.date : (old ? old.Payment_Date : ''),
+      Status: ch.credit ? 'Credit' : monthPaid >= ch.rate ? 'Paid' : monthPaid > 0 ? 'Partial' : 'Missed',
+      Confirmed_By: actor.Member_ID,
+      Notes: note
+    };
+    if (old) {
+      // Extra duplicate rows keep their Expected_Amount; only edit single cells.
+      Object.keys(values).forEach(function (name) {
+        var cell = sheet.getRange(old._row, col[name] + 1);
+        if (name === 'Payment_Date') cell.setNumberFormat('@');
+        cell.setValue(values[name]);
       });
-      return record;
-    });
-}
+      return;
+    }
+    values.Tx_ID = 'TX' + ('000' + nextId++).slice(-Math.max(4, String(nextId).length));
+    values.Member_ID = member.Member_ID;
+    values.Alias = member.Alias;
+    values.Period = ch.credit ? '' : ch.period;
+    var line = [];
+    for (var i = 0; i < table.width; i++) line.push('');
+    Object.keys(values).forEach(function (name) { line[col[name]] = values[name]; });
+    appended.push(line);
+  });
 
-/**
- * Dates become "yyyy-MM-dd", or ISO 8601 with offset when they carry a time
- * (e.g. poll deadlines). Uses the spreadsheet's time zone.
- */
-function toJsonValue_(value, timeZone) {
-  if (Object.prototype.toString.call(value) !== '[object Date]') return value;
-  var hasTime = Utilities.formatDate(value, timeZone, 'HHmmss') !== '000000';
-  return Utilities.formatDate(value, timeZone,
-    hasTime ? "yyyy-MM-dd'T'HH:mm:ssXXX" : 'yyyy-MM-dd');
-}
-
-/** Standard contract envelope. */
-function respond_(action, ok, data, error) {
-  return ContentService
-    .createTextOutput(JSON.stringify({ ok: ok, action: action, data: data, error: error }))
-    .setMimeType(ContentService.MimeType.JSON);
-}
-
-/** An error whose message is written by this script and is safe to show. */
-function appError_(message) {
-  var err = new Error(message);
-  err.expected = true;
-  return err;
-}
-
-function fail_(action, err) {
-  if (err && err.expected) return respond_(action, false, {}, err.message);
-  // Unexpected errors stay in the execution log, never in the response.
-  console.error(action + ': ' + ((err && err.stack) || err));
-  return respond_(action, false, {}, 'Server error. Ask the Treasurer to check the script log.');
+  if (!appended.length) return;
+  var start = sheet.getLastRow() + 1;
+  var short = start + appended.length - 1 - sheet.getMaxRows();
+  if (short > 0) sheet.insertRowsAfter(sheet.getMaxRows(), short);
+  ['Period', 'Payment_Date'].forEach(function (name) {
+    sheet.getRange(start, col[name] + 1, appended.length, 1).setNumberFormat('@');
+  });
+  sheet.getRange(start, 1, appended.length, table.width).setValues(appended);
 }

@@ -62,54 +62,24 @@ th, td { text-align: left; padding: .5rem .25rem; border-bottom: 1px solid var(-
 .comments { white-space: pre-line; }
 .comments:empty { display: none; }
 
-fieldset { border: 0; padding: 0; margin: 0 0 .75rem; }
-.pill { display: inline-block; margin: 0 .25rem .25rem 0; }
-.pill input { position: absolute; opacity: 0; width: 1px; }
-.pill span { display: inline-block; padding: .6rem 1rem; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
-.pill input:checked + span { background: var(--cover); color: var(--on-cover); }
-.pill input:focus-visible + span { outline: 3px solid var(--mark); }
-.check input { width: auto; min-height: 0; margin-right: .5rem; }
-output { display: block; margin-bottom: .75rem; font-weight: 600; }
-.chip { min-height: 44px; border-radius: 99px; }
-.receipt { border-left: 6px solid var(--mark); }
-.busy::after { content: ""; display: inline-block; width: 1em; height: 1em; margin-left: .5rem; vertical-align: -.15em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
-#skeleton { max-width: 46rem; margin: 0 auto; padding: 1rem; }
-#skeleton div { height: 6rem; margin-bottom: .75rem; border-radius: 8px; background: var(--line); animation: pulse 1.2s ease-in-out infinite alternate; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@keyframes pulse { to { opacity: .4; } }
-@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
-button { transition: transform .1s, opacity .2s; }
-button:active:not(:disabled) { transform: scale(.97); }
-.view, .receipt, .toast { animation: rise .25s ease-out; }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* Credit callouts, autofill badges, split preview */
+.credit { background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--mark); border-radius: 8px; padding: .75rem 1rem; margin-bottom: 1rem; }
+.credit p { margin: .25rem 0; }
+.badges { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; font-size: .875rem; }
+.preview { display: grid; gap: .5rem; margin-bottom: .75rem; }
+.preview:empty { display: none; }
+.preview h3, .preview p { margin: 0; }
+button.split { background: transparent; color: var(--ink); border: 1px dashed var(--line); text-align: left; padding: .5rem .75rem; }
 
-/* Phone-first */
+/* Validation */
+input:user-invalid, select:user-invalid, textarea:user-invalid { border: 2px solid #c0392b; }
+.invalid-note { color: #a32626; font-weight: 700; }
+@media (prefers-color-scheme: dark) { .invalid-note { color: #ff9b9b; } }
+
+/* Phones: nothing may widen the page */
 body { overflow-wrap: anywhere; }
-nav { flex-wrap: wrap; overflow: visible; }
-nav a { flex: 1 1 auto; min-height: 44px; }
-.bar { flex-wrap: wrap; }
-#who { min-width: 0; }
-input, select, textarea, fieldset { min-width: 0; max-width: 100%; }
-.check { display: flex; align-items: center; min-height: 44px; }
-.check input { width: 1.5rem; height: 1.5rem; }
-.pill span { min-height: 44px; }
-.item + .item { border-top: 1px solid var(--line); padding-top: .75rem; }
-.badge.Active { background: #1d5a99; }
-.badge.DueSoon { background: #8a5a00; }
-.badge.Overdue { background: #a32626; }
-.badge.Cleared { background: #1b6b3a; }
-dialog { max-height: 90dvh; overflow-y: auto; }
-dialog button { width: 100%; margin-bottom: .5rem; }
-@media (max-width: 600px) {
-  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  table, tbody, tr, td { display: block; }
-  tr { padding: .5rem 0; border-bottom: 1px solid var(--line); }
-  td { display: flex; justify-content: space-between; gap: 1rem; border: 0; }
-  td::before { content: attr(data-label); font-weight: 600; }
-  form > button:not(.chip) { width: 100%; margin-bottom: .5rem; }
-}
-
-#loan-error { color: #c0362c; font-weight: 600; }
-#loan-error:empty { display: none; }
-@media (prefers-color-scheme: dark) { #loan-error { color: #ff9c92; } }
-.chip { min-width: 44px; }
+.bar, .passbook div { flex-wrap: wrap; }
+.bar > *, .passbook div > *, .card, fieldset { min-width: 0; }
+.passbook dd { white-space: normal; margin-left: auto; }
+input, select, textarea, button { max-width: 100%; min-width: 0; }
+.login input { font-size: 1rem; }
