@@ -1,7 +1,7 @@
 "use strict";
 const Api = (() => {
   const { API_URL, KEYS } = window.APP_CONFIG;
-  const TREASURER_ACTIONS = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig", "recordLoan"];
+  const TREASURER_ACTIONS = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig", "recordLoan", "recordBankCharge"];
   let mock;
 
   async function request(url, options) {
@@ -51,6 +51,9 @@ const Api = (() => {
         Treasurer_Verdict_Note: [d.notes, d.endDate && `End date: ${d.endDate}`].filter(Boolean).join(" | ")
       });
       m.Loan_Eligible = Number(m.Arrears_Balance) <= 0 && !hasOpen() ? "YES" : "NO";
+    } else if (action === "recordBankCharge") {
+      if (!(Number(d.amount) > 0) || !d.date) throw new Error("Enter an amount and date");
+      (t.Bank_Charges ||= []).push({ ...d, amount: Number(d.amount), id });
     } else if (action === "castVote") {
       t.Polls_Votes.find((p) => p.Poll_ID === d.Poll_ID)[d.Vote === "Yes" ? "Votes_Yes" : "Votes_No"]++;
     } else if (action === "recordContribution") {

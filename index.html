@@ -21,24 +21,27 @@
   </main>
 
   <div id="app" hidden>
-    <header>
-      <div class="bar">
-        <strong>Family SACCO</strong>
-        <span id="who"></span>
-        <button id="switch" type="button">Sign out</button>
-      </div>
-      <nav aria-label="Sections">
-        <a href="#dashboard">Dashboard</a>
-        <a href="#contributions">Contributions</a>
-        <a href="#loans">Loans</a>
-        <a href="#polls">Polls</a>
-        <a href="#forum">Forum</a>
-      </nav>
+    <header class="top">
+      <button id="menu" type="button" aria-label="Menu">☰</button>
+      <div><strong id="hello"></strong><small id="status"></small></div>
+      <div class="meta"><span id="role" class="badge"></span><small id="date"></small></div>
     </header>
+    <nav id="side" aria-label="Sections">
+      <strong>Family SACCO</strong>
+      <a href="#dashboard">⌂ Overview</a>
+      <a href="#loans">◔ My Loans</a>
+      <a href="#contributions">＋ Contributions</a>
+      <a href="#all-loans" data-treasurer>≡ All Loans</a>
+      <a href="#bank" data-treasurer>▣ Bank &amp; Fees</a>
+      <a href="#polls">✓ Polls</a>
+      <a href="#forum">✎ Forum</a>
+      <span id="who"></span><button id="switch" type="button">Sign out</button>
+    </nav>
 
     <main>
       <section id="dashboard" class="view">
-        <h2>Dashboard</h2>
+        <h2>Overview</h2>
+        <div id="viz"></div>
         <div class="credit" data-credit hidden></div>
         <dl class="passbook">
           <div class="lead"><dt>My paid</dt><dd data-kpi="myPaid">—</dd></div>
@@ -76,6 +79,11 @@
 <div id="posts"></div>
 </section>
 
+      <section id="all-loans" class="view"><h2>All Loans</h2>
+<div class="filters"><input id="q" type="search" placeholder="Search member or loan ID" aria-label="Search loans">
+<select id="st" aria-label="Status"><option value="">All statuses</option><option>Active</option><option>Repaid</option><option>Awaiting_Treasurer</option><option>Declined</option></select></div>
+<div id="rows"></div></section>
+      <section id="bank" class="view"><h2>Bank &amp; Fees</h2><div id="bank-body"></div></section>
       <aside id="treasurer" hidden></aside>
     </main>
   </div>
@@ -90,6 +98,7 @@
 <button>Send request</button> <button id="close-loan" type="button">Cancel</button>
 </form>
 </dialog>
+  <aside id="drawer" hidden aria-label="Loan details"></aside>
   <div id="toasts" role="status" aria-live="polite"></div>
   <script src="config.js"></script>
   <script src="api.js"></script>
@@ -221,5 +230,6 @@
     ["#history", "#treasurer"].forEach((s) => watch.observe(document.querySelector(s), { childList: true }));
   })();
   </script>
+  <script src="dash.js"></script>
 </body>
 </html>

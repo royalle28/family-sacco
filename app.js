@@ -361,8 +361,8 @@ async function send(action, data, button, done) {
   return true;
 }
 
-const messages = { recordContribution: "Contribution recorded", recordLoanPayment: "Repayment recorded", updateBankBalance: "Balance updated and members notified", postForumComment: "Comment posted", treasurerLoanVerdict: "Verdict saved", updateConfig: "Settings saved", requestLoan: "Loan request sent" };
-const treasurerActions = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig", "recordLoan"];
+const messages = { recordBankCharge: "Bank charge logged", recordContribution: "Contribution recorded", recordLoanPayment: "Repayment recorded", updateBankBalance: "Balance updated and members notified", postForumComment: "Comment posted", treasurerLoanVerdict: "Verdict saved", updateConfig: "Settings saved", requestLoan: "Loan request sent" };
+const treasurerActions = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig", "recordLoan", "recordBankCharge"];
 
 document.addEventListener("submit", async (e) => {
   e.preventDefault();

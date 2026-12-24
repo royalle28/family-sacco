@@ -1,8 +1,8 @@
-# Family SACCO API Contract (v0.3, BE-02)
+# Family SACCO API Contract (v0.4, BE-02)
 
 For FE-01/FE-02 and BE-03. Items marked **PROPOSED** need sign-off. **LOCKED** items are PM decisions.
 
-**Implemented in Code.gs:** GET, `getData`, `getMemberSummary`, `recordContribution`, `recordLoan`, `recordLoanPayment`.
+**Implemented in Code.gs:** GET, `getData`, `getMemberSummary`, `recordContribution`, `recordLoan`, `recordLoanPayment`, `recordBankCharge`.
 Every other action is specified only and returns `UNKNOWN_ACTION`.
 
 ## 1. Conventions
@@ -26,7 +26,15 @@ Each member has a secret token in Script Properties, `TOKEN_M01` to `TOKEN_M07` 
 - `GET API_URL?tab=<name|all>&token=<token>`, `action: "getTab"`.
 - `POST getData`: same data as `tab=all`.
 
-`data` holds `viewer` `{Member_ID, Role}`, `generatedAt`, the tabs, and `memberSummaries` (Treasurer: all active members; member: own only). Non-Treasurers see `Email` only on their own row (**PROPOSED**). `Dashboard` is not exposed (**LOCKED**). The old `?key=` / `API_KEY` access is removed.
+`data` holds `viewer` `{Member_ID, Alias, Full_Name, Role}` (greet with `Full_Name`), `generatedAt`, the tabs, `memberSummaries`, `pool` and `analytics`. `GET` with a single tab omits `pool` and `analytics`. `Dashboard` is not exposed (**LOCKED**).
+
+**Role scoping.** Treasurer sees everything. A Member gets:
+- own rows only in `Members`, `Contributions`, `Loans`, `Loan_Payments`, `memberSummaries`;
+- `pool` and `analytics` group totals (in a 7-person group, a change in a total can still hint at who borrowed or paid);
+- other people's loan polls with `Title_or_Question = "Loan request"` and blank `Created_By`;
+- blank `Bank_Log.Notes`, and no `Treasurer_Email` in `Config`.
+
+Forum posts and comments stay visible to all.
 
 ### getMemberSummary
 Request: a member reference (section 6). Members may only read their own, and may send `{}`.
@@ -41,7 +49,7 @@ Response: `{ "summary": Summary }`
   "creditBalance": 0, "overpaymentBalance": 0,
   "activeLoan": null, "lastLoan": null, "loanEligible": false }
 ```
-(Arrays are shortened or illustrative.) Loan objects are the `Loans` row plus `outstanding`.
+(Arrays are shortened or illustrative.) Loan objects are enriched (section 4).
 
 ## 4. Derived values
 
@@ -53,8 +61,46 @@ Response: `{ "summary": Summary }`
 - `lastPaidPeriod`: latest fully paid month (may be in the future).
 - `Loan_Eligible`: active, `arrearsBalance <= 0`, and no loan in `Polling`, `Pending_Vote`, `Awaiting_Treasurer` or `Active`.
 - API `Members` rows return these computed values, not the sheet formulas.
-- Loan outstanding: `Total_Repayable` minus its `Loan_Payments`.
-- `Expected_Balance` (for BE-03): all contribution and loan payments, including credit, minus principal of `Active` and `Repaid` loans.
+
+### Loan objects
+`Loans` row plus `paidTotal`, `balanceRemaining` (>= 0; `outstanding` is an alias), `interestAmount` = `Total_Repayable - Requested_Amount`, `repaymentPct` (0-100, 1 decimal), `payments` (newest first). `Paid` and `Cleared` are read and stored as `Repaid`.
+
+### `pool`
+"Disbursed" means status `Active` or `Repaid`.
+
+| Field | Formula |
+|---|---|
+| `contributionsPaid` | all `Contributions.Amount_Paid` |
+| `loansDisbursed` | `Requested_Amount` of disbursed loans |
+| `loanPaymentsTotal` | all `Loan_Payments.Amount_Paid` |
+| `expectedInterest` | sum of `max(0, Total_Repayable - Requested_Amount)`, disbursed |
+| `realizedInterest` | sum of `max(0, paidTotal - Requested_Amount)`, disbursed |
+| `outstandingTotal` | `balanceRemaining` of `Active` loans |
+| `activeLoans` | count of `Active` loans |
+| `bankChargesTotal` | all charge rows |
+| `netInterestAfterFees` | `expectedInterest - bankChargesTotal` |
+| `availablePool` | `contributionsPaid - loansDisbursed + loanPaymentsTotal - bankChargesTotal` |
+| `netSaccoValue` | `contributionsPaid + expectedInterest - bankChargesTotal` (includes interest not yet received) |
+| `latestActualBankBalance`, `latestActualBankBalanceDate` | newest non-charge `Bank_Log` row with an actual balance, else `null` |
+| `bankVariance`, `unexplainedVariance` | actual - `availablePool` (same value), else `null`. Negative means cash is missing or a fee is unlogged |
+
+The variance compares that balance with **today's** pool, so later transactions show up in it.
+
+### `analytics`
+`monthlyContributions`, `monthlyRepayments`, `monthlyCharges`: arrays of `{ "month": "YYYY-MM", "amount": number }`, same zero-filled months, by date the money moved. Contributions use the dated `[req:]` tags; untagged money uses the row's `Payment_Date`.
+
+## Bank_Log charge convention
+One charge per row; no new columns.
+
+| Column | Value |
+|---|---|
+| `Log_ID` | `BC0001`... (the `BC` prefix marks a charge) |
+| `Date` | date of the charge |
+| `Expected_Balance`, `Actual_Bank_Balance` | blank |
+| `Difference` | **negative** amount, e.g. `-33` |
+| `Confirmed_By` | Treasurer `Member_ID` |
+| `Notification_Sent` | `NA` |
+| `Notes` | description, plus `[req:<id>]` |
 
 ## 5. Enums
 
@@ -102,8 +148,13 @@ Response: `{ "rows": [ContributionRow], "member": MemberRow, "summary": Summary,
 ### treasurerLoanVerdict (Treasurer, not implemented)
 `loanId`*, `verdict`* (`Approve`/`Decline`), `note` (required to decline). Verdict is final, including 3-3. **Treasurer's own loan (LOCKED):** the other 6 decide; 4+ `Yes` approves, else declined. Response: `{ "loan" }`
 
+### recordBankCharge (Treasurer)
+Request: `amount`* (> 0, up to 2 decimals), `description`*, `date` (default today, not future), top-level `requestId`. Without `requestId`, the same amount, date and description is `DUPLICATE`.
+
+Response: `{ "charge": BankLogRow, "pool": Pool, "replayed": boolean }`
+
 ### recordLoan (Treasurer)
-For legacy and off-poll loans. Request: member reference*, `requestedAmount`*, `reason`*, `interestRatePct`, `totalRepayable`, `startDate` (default today, not future), `endDate`, `status` (default `Active`; or `Polling`, `Pending_Vote`, `Awaiting_Treasurer`, `Paid`, `Cleared`, `Declined`), `paymentPlan`, `notes`.
+For legacy and off-poll loans. Request: member reference*, `requestedAmount`*, `reason`*, `interestRatePct`, `totalRepayable`, `startDate` (default today, not future), `endDate`, `status` (default `Active`; or `Polling`, `Pending_Vote`, `Awaiting_Treasurer`, `Repaid`, `Paid`, `Cleared`, `Declined`), `paymentPlan`, `notes`.
 - Rate if omitted: implied by `totalRepayable`, else Config `Loan_Interest_Rate_Pct`.
 - `Payment_Plan` holds `[Monthly|Weekly | ]Start: date | End: date`. `Request_Date` = start; `Poll_Deadline` = end or start. `notes` goes to `Treasurer_Verdict_Note`.
 - One open loan per member (`ACTIVE_LOAN`). Same member, amount and start date is `DUPLICATE`. No poll is created.

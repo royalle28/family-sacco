@@ -65,6 +65,9 @@ function doPost(e) {
         return recordContribution_(ctx, actor, data, body.requestId || data.requestId);
       },
       recordLoan: function (ctx, actor) { return recordLoan_(ctx, actor, data); },
+      recordBankCharge: function (ctx, actor) {
+        return recordBankCharge_(ctx, actor, data, body.requestId || data.requestId);
+      },
       recordLoanPayment: function (ctx, actor) {
         return recordLoanPayment_(ctx, actor, data, body.requestId || data.requestId);
       }
@@ -174,24 +177,42 @@ function cellPeriod_(ctx, v) {
 
 function readAll_(ctx, viewer) {
   var data = {
-    viewer: { Member_ID: viewer.Member_ID, Role: viewer.Role },
+    viewer: { Member_ID: viewer.Member_ID, Alias: viewer.Alias,
+      Full_Name: viewer.Full_Name, Role: viewer.Role },
     generatedAt: ctx.now
   };
   Object.keys(SCHEMA).forEach(function (name) {
     data[name] = tab_(ctx, name).rows.map(function (r) { return Object.assign({}, r); });
   });
+  data.Loans = loans_(ctx);
+  data.pool = pool_(ctx); // group totals, computed before any scoping
+  data.analytics = analytics_(ctx);
   var treasurer = viewer.Role === 'Treasurer';
   data.memberSummaries = [];
   data.Members.forEach(function (m) {
-    var own = m.Member_ID === viewer.Member_ID;
-    if (m.Status === 'Active') {
-      var s = summarize_(ctx, m);
-      applySummary_(m, s);
-      if (treasurer || own) data.memberSummaries.push(s);
-    }
-    if (!treasurer && !own) m.Email = '';
+    if (m.Status !== 'Active') return;
+    var s = summarize_(ctx, m);
+    applySummary_(m, s);
+    if (treasurer || m.Member_ID === viewer.Member_ID) data.memberSummaries.push(s);
   });
+  if (!treasurer) scope_(data, viewer.Member_ID);
   return data;
+}
+
+/** Removes other members' details from a regular member's response. */
+function scope_(data, id) {
+  ['Members', 'Contributions', 'Loans', 'Loan_Payments'].forEach(function (name) {
+    data[name] = data[name].filter(function (r) { return r.Member_ID === id; });
+  });
+  var own = data.Loans.map(function (l) { return l.Loan_ID; });
+  data.Polls_Votes.forEach(function (p) {
+    if (p.Related_Loan_ID && own.indexOf(p.Related_Loan_ID) === -1) {
+      p.Created_By = '';
+      p.Title_or_Question = 'Loan request';
+    }
+  });
+  data.Bank_Log.forEach(function (b) { b.Notes = ''; });
+  data.Config = data.Config.filter(function (c) { return c.Setting_Key !== 'Treasurer_Email'; });
 }
 
 function applySummary_(row, s) {
@@ -334,15 +355,7 @@ function summarize_(ctx, member) {
     if (p > ctx.month && paid > 0) { prepaid.push({ period: p, paid: paid }); ahead += paid; }
   });
 
-  var payments = tab_(ctx, 'Loan_Payments').rows;
-  var loans = tab_(ctx, 'Loans').rows.filter(function (l) {
-    return l.Member_ID === member.Member_ID;
-  }).map(function (l) {
-    var repaid = payments.reduce(function (t, x) {
-      return t + (x.Loan_ID === l.Loan_ID ? Number(x.Amount_Paid) || 0 : 0);
-    }, 0);
-    return Object.assign({}, l, { outstanding: Math.max(0, (Number(l.Total_Repayable) || 0) - repaid) });
-  });
+  var loans = loans_(ctx).filter(function (l) { return l.Member_ID === member.Member_ID; });
   var open = loans.filter(function (l) { return OPEN_LOAN.indexOf(l.Status) !== -1; });
   var arrears = owed > 0 ? owed - led.credit : -(led.credit + ahead);
 
@@ -447,7 +460,7 @@ function pick_(data, names) {
 
 /** Returns the earlier result for this key, or null if never applied. */
 function replay_(ctx, table, key, amount, member) {
-  var re = new RegExp('\\[req:' + key + ' (-?\\d+)/(\\d+) (\\w+)\\]', 'g');
+  var re = new RegExp('\\[req:' + key + ' (-?\\d+)/(\\d+) (\\w+)(?: [\\d-]+)?\\]', 'g');
   var rows = [], applied = 0;
   table.rows.forEach(function (row) {
     var hit, seen = false;
@@ -482,7 +495,8 @@ function write_(ctx, table, member, actor, changes, pay) {
   changes.forEach(function (ch) {
     var old = ch.cur ? ch.cur.row : null;
     var total = (old ? Number(old.Amount_Paid) || 0 : 0) + ch.add;
-    var tag = '[req:' + pay.key + ' ' + ch.add + '/' + pay.amount + ' ' + member.Member_ID + ']';
+    var tag = '[req:' + pay.key + ' ' + ch.add + '/' + pay.amount + ' ' + member.Member_ID +
+      ' ' + pay.date + ']';
     var note = [old ? old.Notes : '', pay.notes, tag].filter(Boolean).join(' ');
     var expected = ch.credit ? 0 : ch.rate;
     // Status counts every row for the month, not only the one being edited.
@@ -528,7 +542,7 @@ function write_(ctx, table, member, actor, changes, pay) {
 
 // Treasurer-entered statuses. 'Repaid' is set automatically on full repayment.
 var LOAN_ENTRY_STATUS = ['Active', 'Polling', 'Pending_Vote', 'Awaiting_Treasurer',
-  'Paid', 'Cleared', 'Declined'];
+  'Repaid', 'Paid', 'Cleared', 'Declined'];
 var PAYABLE_STATUS = ['Active', 'Paid', 'Cleared', 'Repaid'];
 
 function clean_(value, max) {
@@ -652,7 +666,7 @@ function recordLoan_(ctx, actor, data) {
     Payment_Plan: (plan ? plan + ' | ' : '') + dates,
     Request_Date: start,
     Poll_Deadline: end || start,
-    Status: status,
+    Status: canonicalStatus_(status),
     Treasurer_Verdict_Note: clean_(pick_(data, ['notes', 'Notes']), 200)
   };
   append_(table, loan, ['Payment_Plan', 'Request_Date', 'Poll_Deadline']);
@@ -724,4 +738,176 @@ function recordLoanPayment_(ctx, actor, data, requestId) {
   delete ctx.tabs.Loans;
   delete ctx.tabs.Loan_Payments;
   return { payment: Object.assign({}, payment), summary: summarize_(ctx, member), replayed: replayed };
+}
+
+/* ---------- Pools, analytics, bank charges ---------- */
+
+var DISBURSED = ['Active', 'Repaid'];
+var CHARGE_PREFIX = 'BC'; // Bank_Log rows with this Log_ID prefix are charges
+
+/** 'Paid' and 'Cleared' are older spellings of 'Repaid'. */
+function canonicalStatus_(status) {
+  return status === 'Paid' || status === 'Cleared' ? 'Repaid' : status;
+}
+
+function round2_(n) { return Math.round(n * 100) / 100; }
+
+function sum_(rows, pick) {
+  return round2_(rows.reduce(function (t, r) { return t + (Number(pick(r)) || 0); }, 0));
+}
+
+/** Loans with repayment history. Rows without a member are templates. */
+function loans_(ctx) {
+  var payments = tab_(ctx, 'Loan_Payments').rows;
+  return tab_(ctx, 'Loans').rows.filter(function (l) { return l.Member_ID !== ''; })
+    .map(function (l) {
+      var own = payments.filter(function (x) { return x.Loan_ID === l.Loan_ID; })
+        .map(function (x) { return Object.assign({}, x); })
+        .sort(function (a, b) {
+          return String(b.Payment_Date).localeCompare(String(a.Payment_Date)) ||
+            String(b.Payment_ID).localeCompare(String(a.Payment_ID));
+        });
+      var paid = sum_(own, function (x) { return x.Amount_Paid; });
+      var total = Number(l.Total_Repayable) || 0;
+      var remaining = round2_(Math.max(0, total - paid));
+      return Object.assign({}, l, {
+        Status: canonicalStatus_(l.Status),
+        paidTotal: paid,
+        balanceRemaining: remaining,
+        outstanding: remaining,
+        interestAmount: round2_(total - (Number(l.Requested_Amount) || 0)),
+        repaymentPct: total > 0 ? Math.min(100, Math.round(paid / total * 1000) / 10) : 0,
+        payments: own
+      });
+    });
+}
+
+function isCharge_(row) { return String(row.Log_ID).indexOf(CHARGE_PREFIX) === 0; }
+
+function chargeAmount_(row) { return -(Number(row.Difference) || 0); }
+
+function pool_(ctx) {
+  var bank = tab_(ctx, 'Bank_Log').rows;
+  var disbursed = loans_(ctx).filter(function (l) { return DISBURSED.indexOf(l.Status) !== -1; });
+  var contributions = sum_(tab_(ctx, 'Contributions').rows, function (r) { return r.Amount_Paid; });
+  var repayments = sum_(tab_(ctx, 'Loan_Payments').rows, function (r) { return r.Amount_Paid; });
+  var principal = sum_(disbursed, function (l) { return l.Requested_Amount; });
+  var expected = sum_(disbursed, function (l) { return Math.max(0, l.interestAmount); });
+  var charges = sum_(bank.filter(isCharge_), chargeAmount_);
+  var available = round2_(contributions - principal + repayments - charges);
+
+  var latest = null;
+  bank.forEach(function (r) {
+    if (isCharge_(r) || r.Actual_Bank_Balance === '' || isNaN(Number(r.Actual_Bank_Balance))) return;
+    if (!latest || String(r.Date) >= String(latest.Date)) latest = r;
+  });
+  var actual = latest ? Number(latest.Actual_Bank_Balance) : null;
+  var variance = latest ? round2_(actual - available) : null;
+
+  return {
+    contributionsPaid: contributions,
+    loansDisbursed: principal,
+    loanPaymentsTotal: repayments,
+    expectedInterest: expected,
+    realizedInterest: sum_(disbursed, function (l) {
+      return Math.max(0, l.paidTotal - (Number(l.Requested_Amount) || 0));
+    }),
+    outstandingTotal: sum_(disbursed.filter(function (l) { return l.Status === 'Active'; }),
+      function (l) { return l.balanceRemaining; }),
+    activeLoans: disbursed.filter(function (l) { return l.Status === 'Active'; }).length,
+    bankChargesTotal: charges,
+    netInterestAfterFees: round2_(expected - charges),
+    availablePool: available,
+    netSaccoValue: round2_(contributions + expected - charges),
+    latestActualBankBalance: actual,
+    latestActualBankBalanceDate: latest ? String(latest.Date).slice(0, 10) : null,
+    bankVariance: variance,
+    unexplainedVariance: variance
+  };
+}
+
+/** Cash movements by the month the money moved, zero-filled for charts. */
+function analytics_(ctx) {
+  var series = { monthlyContributions: {}, monthlyRepayments: {}, monthlyCharges: {} };
+  function add(name, date, amount) {
+    var month = String(date).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(month) || !amount) return;
+    series[name][month] = round2_((series[name][month] || 0) + amount);
+  }
+  tab_(ctx, 'Contributions').rows.forEach(function (r) {
+    var rest = Number(r.Amount_Paid) || 0;
+    var re = /\[req:[\w-]+ (-?\d+)\/\d+ \w+ (\d{4}-\d{2}-\d{2})\]/g;
+    var hit;
+    while ((hit = re.exec(String(r.Notes)))) {
+      add('monthlyContributions', hit[2], Number(hit[1]));
+      rest -= Number(hit[1]);
+    }
+    add('monthlyContributions', r.Payment_Date, rest);
+  });
+  tab_(ctx, 'Loan_Payments').rows.forEach(function (r) {
+    add('monthlyRepayments', r.Payment_Date, Number(r.Amount_Paid));
+  });
+  tab_(ctx, 'Bank_Log').rows.filter(isCharge_).forEach(function (r) {
+    add('monthlyCharges', r.Date, chargeAmount_(r));
+  });
+
+  var all = [];
+  Object.keys(series).forEach(function (n) { all = all.concat(Object.keys(series[n])); });
+  all.sort();
+  var months = [];
+  if (all.length) {
+    var last = all[all.length - 1] > ctx.month ? all[all.length - 1] : ctx.month;
+    for (var m = all[0]; m <= last; m = addMonth_(m)) months.push(m);
+  }
+  var out = {};
+  Object.keys(series).forEach(function (n) {
+    out[n] = months.map(function (m) { return { month: m, amount: series[n][m] || 0 }; });
+  });
+  return out;
+}
+
+function recordBankCharge_(ctx, actor, data, requestId) {
+  var amount = Number(pick_(data, ['amount']));
+  if (!(amount > 0) || !isFinite(amount) || Math.abs(round2_(amount) - amount) > 1e-9) {
+    fail_('VALIDATION', 'amount: must be more than 0, with at most 2 decimals.');
+  }
+  var date = date_(pick_(data, ['date', 'chargeDate']) || ctx.today, 'date');
+  if (date > ctx.today) fail_('VALIDATION', 'date: cannot be in the future.');
+  var description = clean_(pick_(data, ['description', 'notes', 'Notes']), 200);
+  if (!description) fail_('VALIDATION', 'description: is required.');
+  var key = String(requestId || '');
+  if (key && !/^[A-Za-z0-9-]{8,64}$/.test(key)) {
+    fail_('VALIDATION', 'requestId: 8-64 letters, digits or hyphens.');
+  }
+  var tag = key ? '[req:' + key + ']' : '';
+  var table = tab_(ctx, 'Bank_Log');
+  var charges = table.rows.filter(isCharge_);
+  var charge = key && charges.filter(function (r) { return String(r.Notes).indexOf(tag) !== -1; })[0];
+  var replayed = Boolean(charge);
+  if (replayed && chargeAmount_(charge) !== amount) {
+    fail_('VALIDATION', 'requestId: already used for a different charge.');
+  }
+  if (!replayed) {
+    if (!key && charges.some(function (r) {
+      return chargeAmount_(r) === amount && String(r.Date).slice(0, 10) === date &&
+        String(r.Notes) === description;
+    })) {
+      fail_('DUPLICATE', 'amount: this charge is already recorded. ' +
+        'For a genuine second charge, send a new requestId.');
+    }
+    charge = {
+      Log_ID: nextId_(charges, 'Log_ID', CHARGE_PREFIX),
+      Date: date,
+      Expected_Balance: '',
+      Actual_Bank_Balance: '',
+      Difference: -amount,
+      Confirmed_By: actor.Member_ID,
+      Notification_Sent: 'NA',
+      Notes: [description, tag].filter(Boolean).join(' ')
+    };
+    append_(table, charge, ['Date']);
+    SpreadsheetApp.flush();
+    delete ctx.tabs.Bank_Log;
+  }
+  return { charge: Object.assign({}, charge), pool: pool_(ctx), replayed: replayed };
 }
