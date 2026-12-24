@@ -7,12 +7,12 @@
     "Effective_Date": "2026-02-01"
    },
    {
-    "Setting_Key": "INTEREST_RATE_PCT",
+    "Setting_Key": "Loan_Interest_Rate_Pct",
     "Setting_Value": 10,
     "Effective_Date": "2026-02-01"
    },
    {
-    "Setting_Key": "POLL_DAYS",
+    "Setting_Key": "Loan_Poll_Duration_Days",
     "Setting_Value": 7,
     "Effective_Date": "2026-02-01"
    },
@@ -115,7 +115,7 @@
     "Requested_Amount": 2000,
     "Total_Repayable": 2200,
     "Payment_Plan": "Monthly",
-    "Status": "Polling"
+    "Status": "Pending"
    },
    {
     "Loan_ID": "L2",
@@ -124,7 +124,7 @@
     "Requested_Amount": 1000,
     "Total_Repayable": 1100,
     "Payment_Plan": "Weekly",
-    "Status": "Polling"
+    "Status": "Pending"
    }
   ],
   "Loan_Payments": [],
@@ -134,7 +134,7 @@
     "Type": "Loan",
     "Related_Loan_ID": "L1",
     "Title_or_Question": "Loan for school fees",
-    "Deadline": "2026-12-28",
+    "Deadline": "2026-12-28T23:59:00+03:00",
     "Votes_Yes": 1,
     "Votes_No": 0,
     "Status": "Open"
@@ -144,10 +144,10 @@
     "Type": "Loan",
     "Related_Loan_ID": "L2",
     "Title_or_Question": "Loan for medical bill",
-    "Deadline": "2026-12-20",
+    "Deadline": "2026-12-20T23:59:00+03:00",
     "Votes_Yes": 2,
     "Votes_No": 1,
-    "Status": "Open"
+    "Status": "Closed"
    }
   ],
   "Bank_Log": [

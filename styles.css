@@ -108,3 +108,8 @@ dialog button { width: 100%; margin-bottom: .5rem; }
   td::before { content: attr(data-label); font-weight: 600; }
   form > button:not(.chip) { width: 100%; margin-bottom: .5rem; }
 }
+
+#loan-error { color: #c0362c; font-weight: 600; }
+#loan-error:empty { display: none; }
+@media (prefers-color-scheme: dark) { #loan-error { color: #ff9c92; } }
+.chip { min-width: 44px; }

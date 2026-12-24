@@ -72,8 +72,8 @@
 
       <section id="forum" class="view">
 <h2>Forum and events</h2>
-<form id="composer" class="card" data-action="postForumItem">
-<fieldset><legend>New</legend><label class="pill"><input type="radio" name="Type" value="Discussion" checked><span>Post</span></label><label class="pill"><input type="radio" name="Type" value="Recommendation"><span>Recommendation</span></label><label class="pill"><input type="radio" name="Type" value="Event"><span>Event</span></label></fieldset>
+<form id="composer" class="card" data-action="postForumComment">
+<fieldset><legend>New</legend><label class="pill"><input type="radio" name="Type" value="Post" checked><span>Post</span></label><label class="pill"><input type="radio" name="Type" value="Recommendation"><span>Recommendation</span></label><label class="pill"><input type="radio" name="Type" value="Event"><span>Event</span></label></fieldset>
 <label>Title<input name="Title" maxlength="100" required></label>
 <label>Message<textarea name="Message_or_Details" maxlength="1000" required></textarea></label>
 <label id="event-date" hidden>Event date<input name="Event_Date" type="date"></label>
@@ -87,11 +87,12 @@
   </div>
 
   <dialog id="loan-dialog">
-<form data-action="requestLoan">
+<form data-action="requestLoan" novalidate>
 <h3>Request a loan</h3>
-<label>Reason<textarea name="Reason" required></textarea></label>
-<label>Amount (KES)<input name="Requested_Amount" type="number" min="1" required></label>
-<label>Repayment plan<select name="Payment_Plan"><option>Monthly</option><option>Weekly</option></select></label>
+<label>Reason<textarea name="reason" maxlength="500" required></textarea></label>
+<label>Amount (KES)<input name="amount" inputmode="decimal" autocomplete="off" required></label>
+<label>Repayment plan<select name="paymentPlan"><option>Monthly</option><option>Weekly</option></select></label>
+<p id="loan-error" role="alert"></p>
 <p id="rate-note"></p>
 <button>Send request</button> <button id="close-loan" type="button">Cancel</button>
 </form>
