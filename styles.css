@@ -74,6 +74,7 @@ button.split { background: transparent; color: var(--ink); border: 1px dashed va
 /* Validation */
 input:user-invalid, select:user-invalid, textarea:user-invalid { border: 2px solid #c0392b; }
 .invalid-note { color: #a32626; font-weight: 700; }
+.ok-note { font-weight: 700; }
 @media (prefers-color-scheme: dark) { .invalid-note { color: #ff9b9b; } }
 
 /* Phones: nothing may widen the page */

@@ -89,9 +89,9 @@ function allocate(id, amount, from) {
 }
 
 function loanSummary(id) {
-  const loan = db.Loans.find((l) => l.Member_ID === id && ["Active", "Polling"].includes(l.Status));
+  const loan = db.Loans.find((l) => l.Member_ID === id && ["Active", "Polling", "Awaiting_Treasurer"].includes(l.Status));
   if (!loan) return "No open loan.";
-  if (loan.Status === "Polling") return `Loan of ${money(loan.Requested_Amount)} is waiting for a vote or verdict.`;
+  if (loan.Status !== "Active") return `Loan of ${money(loan.Requested_Amount)} is waiting for a vote or verdict.`;
   const paid = db.Loan_Payments.filter((p) => p.Loan_ID === loan.Loan_ID)
     .sort((a, b) => day(a.Payment_Date).localeCompare(day(b.Payment_Date)));
   const last = paid.at(-1);
@@ -149,7 +149,7 @@ function render() {
   const myLoans = db.Loans.filter((l) => l.Member_ID === me.Member_ID);
   $("#my-loans").innerHTML = list(myLoans.map((l) => `<p>${esc(l.Reason)}: ${money(l.Requested_Amount)}, ${esc(l.Status)}. ${esc(l.Treasurer_Verdict_Note)}</p>`), "No loans yet.");
   const why = num(me.Arrears_Balance) > 0 ? "Clear your arrears first."
-    : myLoans.some((l) => ["Polling", "Active"].includes(l.Status)) ? "You already have a loan open."
+    : myLoans.some((l) => ["Polling", "Active", "Awaiting_Treasurer"].includes(l.Status)) ? "You already have a loan open."
     : me.Loan_Eligible === "NO" ? "Ask the treasurer why you are not eligible." : "";
   const blocked = Boolean(why);
   $("#ask-loan").disabled = blocked;
@@ -202,9 +202,9 @@ function renderTreasurer() {
     const l = ledger(m.Member_ID);
     return `<tr><td>${esc(m.Alias)}</td><td>${money(l.owing)}</td><td>${money(l.credit)}</td></tr>`;
   }).join("");
-  const pending = db.Loans.filter((l) => l.Status === "Polling").map((l) => {
+  const pending = db.Loans.filter((l) => ["Polling", "Awaiting_Treasurer"].includes(l.Status)).map((l) => {
     const p = db.Polls_Votes.find((x) => x.Related_Loan_ID === l.Loan_ID) || {};
-    const closed = day(p.Deadline) < today() || num(p.Votes_Yes) + num(p.Votes_No) >= people.length - 1;
+    const closed = l.Status === "Awaiting_Treasurer" || day(p.Deadline) < today() || num(p.Votes_Yes) + num(p.Votes_No) >= people.length - 1;
     const head = `<p>${esc(member(l.Member_ID).Alias)}: ${money(l.Requested_Amount)} for ${esc(l.Reason)}. Yes ${num(p.Votes_Yes)}, No ${num(p.Votes_No)}</p>`;
     if (!closed) return `<div class="card">${head}<p>Voting is open until ${day(p.Deadline)}.</p></div>`;
     return `<form class="card" data-action="treasurerLoanVerdict">${head}<input type="hidden" name="Loan_ID" value="${esc(l.Loan_ID)}">${field("Reason (required to decline)", "Note", "text", "")}<button value="Approve">Approve</button> <button value="Decline">Decline</button></form>`;
@@ -223,12 +223,58 @@ function renderTreasurer() {
     form("updateBankBalance", "Update bank balance",
       "<p>All active members will be emailed.</p>" + field("Expected balance (KES)", "Expected_Balance") +
       field("Actual bank balance (KES)", "Actual_Bank_Balance") + note, "Update balance and email members") +
+    recordLoanForm(people) +
     `<h3>Pending loan verdicts</h3>` + list(pending, "No loans waiting.") +
     form("updateConfig", "Settings",
       field("Monthly contribution (KES)", "rate", "number", `value="${esc(setting(KEYS.rate))}" ${positive}`) +
       field("Loan interest (%)", "interest", "number", `value="${esc(setting(KEYS.interest))}" min="0" step="any" required`) +
       field("Poll length (days)", "pollDays", "number", `value="${esc(setting(KEYS.pollDays))}" min="1" step="1" required`) +
       field("Effective from", "Effective_Date", "date", `value="${today()}" required`), "Save settings");
+}
+
+const recordLoanForm = (people) => form("recordLoan", "Record Existing / Approved Loan",
+  select("Member", "memberId", people.map((m) => [m.Member_ID, m.Alias])) +
+  field("Requested amount (KES)", "requestedAmount", "number", 'min="1" step="any" required') +
+  field("Interest rate (%)", "interestRatePct", "number", 'min="0" step="any" value="0" required') +
+  field("Total repayable (KES)", "totalRepayable", "number", 'min="1" step="any" required') +
+  field("Start date", "startDate", "date", "required") +
+  field("End date (optional)", "endDate", "date", "") +
+  `<label>Status<select name="status">${["Active", "Paid", "Cleared", "Awaiting_Treasurer", "Declined"]
+    .map((s) => `<option value="${s}">${s.replace("_", " ")}</option>`).join("")}</select></label>` +
+  field("Reason", "reason", "text", 'maxlength="300" required') +
+  field("Notes (optional)", "notes", "text", 'maxlength="300" placeholder="Approved verbally / Migrated existing loan"') +
+  '<p id="record-loan-msg" role="status"></p>', "Record loan");
+
+// Re-query the message line: a successful save re-renders the whole console
+function loanMessage(text, ok) {
+  const p = $("#record-loan-msg");
+  if (!p) return;
+  p.className = ok ? "ok-note" : "invalid-note";
+  p.textContent = text;
+}
+
+async function recordLoan(data, button) {
+  const payload = {
+    ...data, reason: data.reason.trim(), notes: data.notes.trim(),
+    requestedAmount: num(data.requestedAmount), interestRatePct: num(data.interestRatePct), totalRepayable: num(data.totalRepayable)
+  };
+  if (!payload.reason) return loanMessage("Reason is missing.");
+  if (payload.endDate && payload.endDate < payload.startDate) return loanMessage("End date is before the start date.");
+  button.disabled = true;
+  loanMessage("Saving…", true);
+  try {
+    await Api.send("recordLoan", payload, auth);
+  } catch (e) {
+    button.disabled = false;
+    return loanMessage(`Not saved. ${e.message}`);
+  }
+  const done = `Loan of ${money(payload.requestedAmount)} recorded for ${member(payload.memberId).Alias}.`;
+  try {
+    await refresh();
+    loanMessage(done, true);
+  } catch {
+    loanMessage(`${done} The screen could not refresh, so reload the page. Do not submit again.`, true);
+  }
 }
 
 // Fill defaults from the chosen member's records
@@ -316,7 +362,7 @@ async function send(action, data, button, done) {
 }
 
 const messages = { recordContribution: "Contribution recorded", recordLoanPayment: "Repayment recorded", updateBankBalance: "Balance updated and members notified", postForumComment: "Comment posted", treasurerLoanVerdict: "Verdict saved", updateConfig: "Settings saved", requestLoan: "Loan request sent" };
-const treasurerActions = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig"];
+const treasurerActions = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig", "recordLoan"];
 
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -338,7 +384,11 @@ document.addEventListener("submit", async (e) => {
   const action = f.dataset.action;
   if (treasurerActions.includes(action) && !isTreasurer()) return toast("Treasurer only.", "error");
   const missing = problems(f);
-  if (missing.length) return toast(`${missing.join(". ")}.`, "error");
+  if (missing.length) {
+    const text = `${missing.join(". ")}.`;
+    return action === "recordLoan" ? loanMessage(text) : toast(text, "error");
+  }
+  if (action === "recordLoan") return recordLoan(data, button);
   if (action === "recordContribution") {
     const a = allocate(data.Member_ID, data.Amount_Paid, data.Period);
     if (!a.lines.length || a.unallocated) return toast("This amount can't be fully allocated. Check the Config rates.", "error");
@@ -369,6 +419,11 @@ document.addEventListener("change", (e) => {
   if (e.target.name === "Member_ID" && e.target.form?.dataset.action === "recordContribution") autofill(e.target.form);
 });
 document.addEventListener("input", (e) => {
+  const loanForm = e.target.form?.dataset.action === "recordLoan" && e.target.form;
+  if (loanForm && ["requestedAmount", "interestRatePct"].includes(e.target.name)) {
+    const { requestedAmount: a, interestRatePct: r, totalRepayable: t } = loanForm.elements;
+    t.value = num(a.value) > 0 ? Math.round(num(a.value) * (100 + num(r.value)) / 100) : "";
+  }
   if (["Period", "Amount_Paid"].includes(e.target.name) && e.target.form?.dataset.action === "recordContribution") preview(e.target.form);
 });
 

@@ -2,7 +2,7 @@
 
 For FE-01/FE-02 and BE-03. Items marked **PROPOSED** need sign-off. **LOCKED** items are PM decisions.
 
-**Implemented in Code.gs:** GET, `getData`, `getMemberSummary`, `recordContribution`.
+**Implemented in Code.gs:** GET, `getData`, `getMemberSummary`, `recordContribution`, `recordLoan`, `recordLoanPayment`.
 Every other action is specified only and returns `UNKNOWN_ACTION`.
 
 ## 1. Conventions
@@ -68,7 +68,7 @@ Response: `{ "summary": Summary }`
 
 ## 6. POST actions
 
-Errors: `UNAUTHORIZED`, `FORBIDDEN`, `VALIDATION`, `NOT_FOUND`, `UNKNOWN_ACTION`, `BUSY`, `DUPLICATE`, `PARTIAL_WRITE`, `SHEET_DATA`, `SERVER_ERROR`.
+Errors: `UNAUTHORIZED`, `FORBIDDEN`, `VALIDATION`, `NOT_FOUND`, `UNKNOWN_ACTION`, `BUSY`, `DUPLICATE`, `PARTIAL_WRITE`, `ACTIVE_LOAN`, `INVALID_STATE`, `OVERPAYMENT`, `SHEET_DATA`, `SERVER_ERROR`.
 
 ### Member reference
 Any of `memberId`, `Member_ID`, `member_id`, `member`, `alias`, `Alias`, `memberLabel`. The value may be an ID, alias, full name or label (`"Member 2 (M02)"`, `"M02 - John Maina"`). Case and spacing are ignored. Conflicting or ambiguous values are rejected.
@@ -102,8 +102,21 @@ Response: `{ "rows": [ContributionRow], "member": MemberRow, "summary": Summary,
 ### treasurerLoanVerdict (Treasurer, not implemented)
 `loanId`*, `verdict`* (`Approve`/`Decline`), `note` (required to decline). Verdict is final, including 3-3. **Treasurer's own loan (LOCKED):** the other 6 decide; 4+ `Yes` approves, else declined. Response: `{ "loan" }`
 
-### recordLoanPayment (Treasurer, not implemented)
-`loanId`*, `amount`*, `paymentDate`*, `notes`. No overpayment; full repayment sets `Repaid`.
+### recordLoan (Treasurer)
+For legacy and off-poll loans. Request: member reference*, `requestedAmount`*, `reason`*, `interestRatePct`, `totalRepayable`, `startDate` (default today, not future), `endDate`, `status` (default `Active`; or `Polling`, `Pending_Vote`, `Awaiting_Treasurer`, `Paid`, `Cleared`, `Declined`), `paymentPlan`, `notes`.
+- Rate if omitted: implied by `totalRepayable`, else Config `Loan_Interest_Rate_Pct`.
+- `Payment_Plan` holds `[Monthly|Weekly | ]Start: date | End: date`. `Request_Date` = start; `Poll_Deadline` = end or start. `notes` goes to `Treasurer_Verdict_Note`.
+- One open loan per member (`ACTIVE_LOAN`). Same member, amount and start date is `DUPLICATE`. No poll is created.
+
+Response: `{ "loan": LoanRow, "memberId": string }`
+
+### recordLoanPayment (Treasurer)
+Request: `loanId`*, `amount`*, `paymentDate`*, `notes`, top-level `requestId`.
+- Loan status must be `Active`, `Paid`, `Cleared` or `Repaid`. No overpayment.
+- An `Active` loan becomes `Repaid` when fully repaid.
+- Without `requestId`, the same loan, amount and date is `DUPLICATE`.
+
+Response: `{ "payment": LoanPaymentRow, "summary": Summary, "replayed": boolean }`
 
 ### postForumComment (not implemented)
 `message`* (1-500), `itemId` or `title`*. Author from token. Escape leading `= + - @`.

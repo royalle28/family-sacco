@@ -1,7 +1,7 @@
 "use strict";
 const Api = (() => {
   const { API_URL, KEYS } = window.APP_CONFIG;
-  const TREASURER_ACTIONS = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig"];
+  const TREASURER_ACTIONS = ["recordContribution", "recordLoanPayment", "updateBankBalance", "treasurerLoanVerdict", "updateConfig", "recordLoan"];
   let mock;
 
   async function request(url, options) {
@@ -32,6 +32,25 @@ const Api = (() => {
       const deadline = end.toLocaleDateString("en-CA");
       t.Loans.push({ ...d, Loan_ID: id, Request_Date: today, Poll_Deadline: deadline, Status: "Polling" });
       t.Polls_Votes.push({ Poll_ID: "P" + id, Type: "Loan", Related_Loan_ID: id, Title_or_Question: d.Reason, Created_By: actor.Member_ID, Deadline: deadline, Votes_Yes: 0, Votes_No: 0, Status: "Open" });
+    } else if (action === "recordLoan") {
+      const m = t.Members.find((x) => x.Member_ID === d.memberId && x.Status === "Active");
+      const amount = Number(d.requestedAmount), rate = Number(d.interestRatePct), total = Number(d.totalRepayable);
+      const open = ["Active", "Polling", "Awaiting_Treasurer"];
+      const hasOpen = () => t.Loans.some((l) => l.Member_ID === m.Member_ID && open.includes(l.Status));
+      if (!m) throw new Error("Choose an active member");
+      if (!(amount > 0) || !(rate >= 0) || !(total > 0)) throw new Error("Check the amount, interest and total");
+      if (!d.startDate) throw new Error("Start date is required");
+      if (d.endDate && d.endDate < d.startDate) throw new Error("End date is before the start date");
+      if (!["Active", "Paid", "Cleared", "Awaiting_Treasurer", "Declined"].includes(d.status)) throw new Error("Unknown status");
+      if (open.includes(d.status) && hasOpen()) throw new Error(`${m.Alias} already has an open loan`);
+      t.Loans.push({
+        Loan_ID: id, Member_ID: m.Member_ID, Reason: d.reason, Requested_Amount: amount,
+        Interest_Rate_Pct: rate, Total_Repayable: total, Payment_Plan: "", Request_Date: d.startDate,
+        Poll_Deadline: "", Status: d.status,
+        // Loans has no Notes or End_Date column, so both go here
+        Treasurer_Verdict_Note: [d.notes, d.endDate && `End date: ${d.endDate}`].filter(Boolean).join(" | ")
+      });
+      m.Loan_Eligible = Number(m.Arrears_Balance) <= 0 && !hasOpen() ? "YES" : "NO";
     } else if (action === "castVote") {
       t.Polls_Votes.find((p) => p.Poll_ID === d.Poll_ID)[d.Vote === "Yes" ? "Votes_Yes" : "Votes_No"]++;
     } else if (action === "recordContribution") {

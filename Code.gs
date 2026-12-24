@@ -60,14 +60,23 @@ function doPost(e) {
     if (!body) fail_('VALIDATION', 'body: must be a JSON object');
     var data = body.data || {};
 
-    if (action === 'recordContribution') {
+    var writes = {
+      recordContribution: function (ctx, actor) {
+        return recordContribution_(ctx, actor, data, body.requestId || data.requestId);
+      },
+      recordLoan: function (ctx, actor) { return recordLoan_(ctx, actor, data); },
+      recordLoanPayment: function (ctx, actor) {
+        return recordLoanPayment_(ctx, actor, data, body.requestId || data.requestId);
+      }
+    };
+    if (writes.hasOwnProperty(action)) {
       var lock = LockService.getScriptLock();
       if (!lock.tryLock(LOCK_MS)) fail_('BUSY', 'Another update is running. Try again.');
       try {
         var ctx = context_(); // read inside the lock
         var actor = authenticate_(ctx, body.token, body.email);
         requireTreasurer_(actor);
-        return recordContribution_(ctx, actor, data, body.requestId || data.requestId);
+        return writes[action](ctx, actor);
       } finally {
         SpreadsheetApp.flush();
         lock.releaseLock();
@@ -513,4 +522,206 @@ function write_(ctx, table, member, actor, changes, pay) {
     sheet.getRange(start, col[name] + 1, appended.length, 1).setNumberFormat('@');
   });
   sheet.getRange(start, 1, appended.length, table.width).setValues(appended);
+}
+
+/* ---------- Loans ---------- */
+
+// Treasurer-entered statuses. 'Repaid' is set automatically on full repayment.
+var LOAN_ENTRY_STATUS = ['Active', 'Polling', 'Pending_Vote', 'Awaiting_Treasurer',
+  'Paid', 'Cleared', 'Declined'];
+var PAYABLE_STATUS = ['Active', 'Paid', 'Cleared', 'Repaid'];
+
+function clean_(value, max) {
+  var s = String(value).replace(/[\r\n\[\]]+/g, ' ').trim().slice(0, max);
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+function wholeKes_(value, field) {
+  var n = Number(value);
+  if (!(n > 0) || Math.floor(n) !== n) {
+    fail_('VALIDATION', field + ': must be a positive whole number of KES.');
+  }
+  return n;
+}
+
+function date_(value, field) {
+  var s = String(value);
+  var d = new Date(s + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(d.getTime()) ||
+      d.toISOString().slice(0, 10) !== s) {
+    fail_('VALIDATION', field + ': must be a real date, YYYY-MM-DD.');
+  }
+  return s;
+}
+
+function nextId_(rows, column, prefix) {
+  var n = rows.reduce(function (max, r) {
+    return Math.max(max, Number(String(r[column]).replace(/\D/g, '')) || 0);
+  }, 0) + 1;
+  return prefix + (n < 10000 ? ('000' + n).slice(-4) : n);
+}
+
+/** Appends one record by header name; textColumns stay plain text. */
+function append_(table, record, textColumns) {
+  var sheet = table.sheet;
+  var row = sheet.getLastRow() + 1;
+  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+  var line = [];
+  for (var i = 0; i < table.width; i++) line.push('');
+  Object.keys(record).forEach(function (name) { line[table.col[name]] = record[name]; });
+  textColumns.forEach(function (name) {
+    sheet.getRange(row, table.col[name] + 1).setNumberFormat('@');
+  });
+  sheet.getRange(row, 1, 1, table.width).setValues([line]);
+}
+
+function recordLoan_(ctx, actor, data) {
+  var member = resolveMember_(ctx, data);
+  if (member.Status !== 'Active') fail_('VALIDATION', 'memberId: member is not active.');
+
+  var requested = wholeKes_(pick_(data, ['requestedAmount', 'Requested_Amount']), 'requestedAmount');
+  var rateInput = pick_(data, ['interestRatePct', 'Interest_Rate_Pct']);
+  var totalInput = pick_(data, ['totalRepayable', 'Total_Repayable']);
+  var total = totalInput === '' ? null : wholeKes_(totalInput, 'totalRepayable');
+
+  var rate;
+  if (rateInput !== '') {
+    rate = Number(rateInput);
+  } else if (total !== null) {
+    rate = Math.round((total / requested - 1) * 10000) / 100; // implied by the total
+  } else {
+    var setting = tab_(ctx, 'Config').rows.filter(function (c) {
+      return c.Setting_Key === 'Loan_Interest_Rate_Pct' &&
+        String(c.Effective_Date).slice(0, 10) <= ctx.today;
+    }).sort(function (a, b) {
+      return String(a.Effective_Date).localeCompare(String(b.Effective_Date));
+    }).pop();
+    if (!setting || setting.Setting_Value === '') {
+      fail_('VALIDATION', 'interestRatePct: not sent and not set in Config.');
+    }
+    rate = Number(setting.Setting_Value);
+  }
+  if (total !== null && total < requested) {
+    fail_('VALIDATION', 'totalRepayable: cannot be less than requestedAmount.');
+  }
+  if (!(rate >= 0) || !isFinite(rate)) fail_('VALIDATION', 'interestRatePct: must be 0 or more.');
+  if (total === null) total = Math.round(requested * (1 + rate / 100));
+
+  var start = date_(pick_(data, ['startDate', 'Request_Date']) || ctx.today, 'startDate');
+  if (start > ctx.today) fail_('VALIDATION', 'startDate: cannot be in the future.');
+  var end = pick_(data, ['endDate']);
+  if (end !== '') {
+    end = date_(end, 'endDate');
+    if (end < start) fail_('VALIDATION', 'endDate: cannot be before startDate.');
+  }
+
+  var status = String(pick_(data, ['status', 'Status']) || 'Active');
+  if (LOAN_ENTRY_STATUS.indexOf(status) === -1) {
+    fail_('VALIDATION', 'status: use one of ' + LOAN_ENTRY_STATUS.join(', ') + '.');
+  }
+  var reason = clean_(pick_(data, ['reason', 'Reason']), 300);
+  if (!reason) fail_('VALIDATION', 'reason: is required.');
+  var plan = String(pick_(data, ['paymentPlan', 'Payment_Plan']));
+  if (plan && plan !== 'Monthly' && plan !== 'Weekly') {
+    fail_('VALIDATION', 'paymentPlan: must be Monthly or Weekly.');
+  }
+
+  var table = tab_(ctx, 'Loans');
+  // The sheet's template row has no member; it is not a loan.
+  var loans = table.rows.filter(function (l) { return l.Member_ID !== ''; });
+  var mine = loans.filter(function (l) { return l.Member_ID === member.Member_ID; });
+  if (mine.some(function (l) {
+    return Number(l.Requested_Amount) === requested && String(l.Request_Date).slice(0, 10) === start;
+  })) {
+    fail_('DUPLICATE', 'startDate: this member already has a loan of this amount on this date.');
+  }
+  if (OPEN_LOAN.indexOf(status) !== -1 && mine.some(function (l) {
+    return OPEN_LOAN.indexOf(l.Status) !== -1;
+  })) {
+    fail_('ACTIVE_LOAN', 'memberId: this member already has an open loan.');
+  }
+
+  var dates = 'Start: ' + start + (end ? ' | End: ' + end : '');
+  var loan = {
+    Loan_ID: nextId_(loans, 'Loan_ID', 'LN'),
+    Member_ID: member.Member_ID,
+    Reason: reason,
+    Requested_Amount: requested,
+    Interest_Rate_Pct: rate,
+    Total_Repayable: total,
+    Payment_Plan: (plan ? plan + ' | ' : '') + dates,
+    Request_Date: start,
+    Poll_Deadline: end || start,
+    Status: status,
+    Treasurer_Verdict_Note: clean_(pick_(data, ['notes', 'Notes']), 200)
+  };
+  append_(table, loan, ['Payment_Plan', 'Request_Date', 'Poll_Deadline']);
+  delete ctx.tabs.Loans;
+  return { loan: loan, memberId: member.Member_ID };
+}
+
+function recordLoanPayment_(ctx, actor, data, requestId) {
+  var loanId = String(pick_(data, ['loanId', 'Loan_ID'])).trim();
+  if (!loanId) fail_('VALIDATION', 'loanId: is required.');
+  var loan = tab_(ctx, 'Loans').rows.filter(function (l) {
+    return l.Loan_ID === loanId && l.Member_ID !== '';
+  })[0];
+  if (!loan) fail_('NOT_FOUND', 'loanId: no loan "' + loanId + '".');
+  if (PAYABLE_STATUS.indexOf(loan.Status) === -1) {
+    fail_('INVALID_STATE', 'loanId: cannot repay a loan with status ' + loan.Status + '.');
+  }
+  var amount = wholeKes_(pick_(data, ['amount', 'Amount_Paid']), 'amount');
+  var date = date_(pick_(data, ['paymentDate', 'Payment_Date']), 'paymentDate');
+  if (date > ctx.today) fail_('VALIDATION', 'paymentDate: cannot be in the future.');
+  var key = String(requestId || '');
+  if (key && !/^[A-Za-z0-9-]{8,64}$/.test(key)) {
+    fail_('VALIDATION', 'requestId: 8-64 letters, digits or hyphens.');
+  }
+  var member = resolveMember_(ctx, { memberId: loan.Member_ID });
+  var table = tab_(ctx, 'Loan_Payments');
+  var paid = table.rows.reduce(function (t, x) {
+    return t + (x.Loan_ID === loanId ? Number(x.Amount_Paid) || 0 : 0);
+  }, 0);
+  var tag = key ? '[req:' + key + ']' : '';
+
+  var payment = key && table.rows.filter(function (x) {
+    return String(x.Notes).indexOf(tag) !== -1;
+  })[0];
+  var replayed = Boolean(payment);
+  if (replayed) {
+    if (payment.Loan_ID !== loanId || Number(payment.Amount_Paid) !== amount) {
+      fail_('VALIDATION', 'requestId: already used for a different payment.');
+    }
+  } else {
+    if (!key && table.rows.some(function (x) {
+      return x.Loan_ID === loanId && Number(x.Amount_Paid) === amount &&
+        String(x.Payment_Date).slice(0, 10) === date;
+    })) {
+      fail_('DUPLICATE', 'amount: already recorded for this loan and date. ' +
+        'For a genuine second payment, send a new requestId.');
+    }
+    var due = (Number(loan.Total_Repayable) || 0) - paid;
+    if (amount > due) fail_('OVERPAYMENT', 'amount: only ' + Math.max(0, due) + ' is outstanding.');
+    payment = {
+      Payment_ID: nextId_(table.rows, 'Payment_ID', 'LP'),
+      Loan_ID: loanId,
+      Member_ID: loan.Member_ID,
+      Amount_Paid: amount,
+      Payment_Date: date,
+      Confirmed_By: actor.Member_ID,
+      Notes: [clean_(pick_(data, ['notes', 'Notes']), 200), tag].filter(Boolean).join(' ')
+    };
+    append_(table, payment, ['Payment_Date']);
+    paid += amount;
+  }
+
+  // Also runs on a retry, in case the first attempt stopped after appending.
+  if (loan.Status === 'Active' && paid >= Number(loan.Total_Repayable)) {
+    var loansTable = tab_(ctx, 'Loans');
+    loansTable.sheet.getRange(loan._row, loansTable.col.Status + 1).setValue('Repaid');
+  }
+  SpreadsheetApp.flush();
+  delete ctx.tabs.Loans;
+  delete ctx.tabs.Loan_Payments;
+  return { payment: Object.assign({}, payment), summary: summarize_(ctx, member), replayed: replayed };
 }
