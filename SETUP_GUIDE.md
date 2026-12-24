@@ -30,7 +30,17 @@ Do not rename, move or delete any column or tab.
 5. If Google says the app is not verified, and this is your own project with the team's code, click **Advanced → Go to (project name)**, then **Allow**.
 6. Copy the **Web app URL**. It ends in `/exec`.
 
-**If the code changes later:** use **Deploy → Manage deployments → pencil icon → Version: New version → Deploy**. This keeps the same URL.
+### When the code changes later
+Saving the code is **not** enough. The website keeps using the old version until you redeploy.
+
+1. Ask the team for the newest complete `Code.gs`. Check that it contains `function doPost`. **If it does not, stop:** the website cannot sign in or save with it.
+2. Open the Google Sheet, then **Extensions → Apps Script**.
+3. Replace all the old code, then click **Save**.
+4. Click **Deploy → Manage deployments**.
+5. Click the **pencil** icon on the existing Web app.
+6. Under **Version**, choose **New version**. Click **Deploy**.
+7. Do **not** use "New deployment": it makes a different URL, and `config.js` would still point to the old one.
+8. Reload the website, sign in, and check that one screen loads and one save works.
 
 ## Part 5: Connect the website
 1. Open the `family sacco` folder and open `config.js` with Notepad (Windows) or TextEdit (Mac).
@@ -46,8 +56,15 @@ The website files will be **public**. Never upload the spreadsheet, the secret c
 5. Go to **Settings → Pages**. Under **Source** choose **Deploy from a branch**, then branch **main** and folder **/ (root)**. Click **Save**.
 6. Wait a few minutes, refresh, and copy the website link. Send it to the family.
 
+## Recording a payment that covers several months
+1. On **Dashboard**, under **Record contribution**, choose the member's name.
+2. Check the labels: last month paid, loan status, and the month filled in for you.
+3. Type the amount received, for example `1000`.
+4. The preview shows how it splits. With KES 300 a month, that is three full months and KES 100 carried to the fourth.
+5. Tap the first line, then press **Record contribution**. Repeat until no amount is left.
+
 ## Check it works
-Open the link and sign in with your code. You should see the Treasurer controls. Ask one member to sign in; they should not see them.
+Open the link and sign in with your email and your code. You should see the Treasurer controls. Ask one member to sign in; they should not see them.
 
 | Problem | What to try |
 |---|---|

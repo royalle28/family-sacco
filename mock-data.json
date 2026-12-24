@@ -2,17 +2,22 @@
  "tabs": {
   "Config": [
    {
-    "Setting_Key": "MONTHLY_CONTRIBUTION",
+    "Setting_Key": "Contribution_Rate_Initial",
+    "Setting_Value": 200,
+    "Effective_Date": "2021-07-01"
+   },
+   {
+    "Setting_Key": "Contribution_Rate_Current",
     "Setting_Value": 300,
     "Effective_Date": "2026-02-01"
    },
    {
-    "Setting_Key": "INTEREST_RATE_PCT",
+    "Setting_Key": "Loan_Interest_Rate_Pct",
     "Setting_Value": 10,
     "Effective_Date": "2026-02-01"
    },
    {
-    "Setting_Key": "POLL_DAYS",
+    "Setting_Key": "Loan_Poll_Duration_Days",
     "Setting_Value": 7,
     "Effective_Date": "2026-02-01"
    }
@@ -21,50 +26,78 @@
    {
     "Member_ID": "M01",
     "Alias": "Treasurer",
+    "Full_Name": "",
     "Email": "treasurer@example.com",
     "Role": "Treasurer",
     "Status": "Active",
+    "Join_Date": "2026-10-01",
     "Arrears_Balance": 0,
     "Loan_Eligible": "YES"
    },
    {
     "Member_ID": "M02",
     "Alias": "Amani",
+    "Full_Name": "",
     "Email": "member@example.com",
     "Role": "Member",
     "Status": "Active",
-    "Arrears_Balance": 200,
+    "Join_Date": "2026-10-01",
+    "Arrears_Balance": 600,
     "Loan_Eligible": "NO"
    },
    {
     "Member_ID": "M03",
     "Alias": "Baraka",
+    "Full_Name": "",
     "Email": "baraka@example.com",
     "Role": "Member",
     "Status": "Active",
+    "Join_Date": "2026-10-01",
     "Arrears_Balance": 0,
-    "Loan_Eligible": "NO"
+    "Loan_Eligible": "YES"
    },
    {
     "Member_ID": "M04",
     "Alias": "Neema",
+    "Full_Name": "",
     "Email": "neema@example.com",
     "Role": "Member",
     "Status": "Active",
+    "Join_Date": "2026-10-01",
     "Arrears_Balance": 0,
-    "Loan_Eligible": "NO"
+    "Loan_Eligible": "YES"
    }
   ],
   "Contributions": [
    {
+    "Tx_ID": "TX0001",
+    "Member_ID": "M01",
+    "Period": "2026-10",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-10-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0002",
+    "Member_ID": "M01",
+    "Period": "2026-11",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-11-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0003",
     "Member_ID": "M01",
     "Period": "2026-12",
     "Expected_Amount": 300,
     "Amount_Paid": 300,
-    "Payment_Date": "2026-12-03",
+    "Payment_Date": "2026-12-05",
     "Status": "Paid"
    },
    {
+    "Tx_ID": "TX0004",
     "Member_ID": "M01",
     "Period": "2027-01",
     "Expected_Amount": 300,
@@ -73,20 +106,85 @@
     "Status": "Advance"
    },
    {
+    "Tx_ID": "TX0005",
+    "Member_ID": "M02",
+    "Period": "2026-10",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-10-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0006",
     "Member_ID": "M02",
     "Period": "2026-11",
     "Expected_Amount": 300,
-    "Amount_Paid": 100,
-    "Payment_Date": "2026-11-08",
-    "Status": "Partial"
+    "Amount_Paid": 0,
+    "Payment_Date": "",
+    "Status": "Missed"
    },
    {
+    "Tx_ID": "TX0007",
     "Member_ID": "M02",
     "Period": "2026-12",
     "Expected_Amount": 300,
     "Amount_Paid": 0,
     "Payment_Date": "",
     "Status": "Missed"
+   },
+   {
+    "Tx_ID": "TX0008",
+    "Member_ID": "M03",
+    "Period": "2026-10",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-10-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0009",
+    "Member_ID": "M03",
+    "Period": "2026-11",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-11-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0010",
+    "Member_ID": "M03",
+    "Period": "2026-12",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-12-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0011",
+    "Member_ID": "M04",
+    "Period": "2026-10",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-10-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0012",
+    "Member_ID": "M04",
+    "Period": "2026-11",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-11-05",
+    "Status": "Paid"
+   },
+   {
+    "Tx_ID": "TX0013",
+    "Member_ID": "M04",
+    "Period": "2026-12",
+    "Expected_Amount": 300,
+    "Amount_Paid": 300,
+    "Payment_Date": "2026-12-05",
+    "Status": "Paid"
    }
   ],
   "Loans": [
@@ -135,17 +233,17 @@
   "Bank_Log": [
    {
     "Date": "2026-12-05",
-    "Expected_Balance": 700,
-    "Actual_Bank_Balance": 700
+    "Expected_Balance": 3300,
+    "Actual_Bank_Balance": 3300
    }
   ],
   "Forum_Events": [
    {
+    "Item_ID": "F1",
     "Type": "Announcement",
     "Title": "Year-end meeting",
     "Event_Date": "2026-12-30",
-    "Message_or_Details": "Bring your questions.",
-    "Item_ID": "F1"
+    "Message_or_Details": "Bring your questions."
    },
    {
     "Item_ID": "F2",

@@ -61,3 +61,25 @@ th, td { text-align: left; padding: .5rem .25rem; border-bottom: 1px solid var(-
 
 .comments { white-space: pre-line; }
 .comments:empty { display: none; }
+
+/* Credit callouts, autofill badges, split preview */
+.credit { background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--mark); border-radius: 8px; padding: .75rem 1rem; margin-bottom: 1rem; }
+.credit p { margin: .25rem 0; }
+.badges { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; font-size: .875rem; }
+.preview { display: grid; gap: .5rem; margin-bottom: .75rem; }
+.preview:empty { display: none; }
+.preview h3, .preview p { margin: 0; }
+button.split { background: transparent; color: var(--ink); border: 1px dashed var(--line); text-align: left; padding: .5rem .75rem; }
+
+/* Validation */
+input:user-invalid, select:user-invalid, textarea:user-invalid { border: 2px solid #c0392b; }
+.invalid-note { color: #a32626; font-weight: 700; }
+@media (prefers-color-scheme: dark) { .invalid-note { color: #ff9b9b; } }
+
+/* Phones: nothing may widen the page */
+body { overflow-wrap: anywhere; }
+.bar, .passbook div { flex-wrap: wrap; }
+.bar > *, .passbook div > *, .card, fieldset { min-width: 0; }
+.passbook dd { white-space: normal; margin-left: auto; }
+input, select, textarea, button { max-width: 100%; min-width: 0; }
+.login input { font-size: 1rem; }
