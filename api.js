@@ -63,10 +63,10 @@ const Api = (() => {
   return {
     isMock: !API_URL,
     async getData({ email, token }) {
-      // Code.gs is doGet only and authenticates with ?key=
       if (API_URL) {
         const url = new URL(API_URL);
-        url.searchParams.set("key", token);
+        url.searchParams.set("token", token);
+        if (email) url.searchParams.set("email", email);
         return unwrap(await request(url.toString()));
       }
       const { demo_token, tabs } = await loadMock();
@@ -75,10 +75,10 @@ const Api = (() => {
       return structuredClone(tabs);
     },
     async send(action, data, { email, token }) {
-      // Needs a doPost in Code.gs. text/plain avoids a CORS preflight.
+      // text/plain avoids a CORS preflight.
       if (API_URL) return unwrap(await request(API_URL, {
         method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action, email, key: token, data })
+        body: JSON.stringify({ action, email, token, data })
       }));
       await loadMock();
       mockWrite(action, data, email);
